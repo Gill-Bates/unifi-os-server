@@ -290,6 +290,9 @@ printf '# comment\n\ndisabled\n' > "$FX/etc/postgresql/14/main/start.conf"; run_
 chk "PostgreSQL 14 and 16 installed, fresh volume: the auto-start cluster 16 is used" has "${FX}/var/lib/postgresql/16/main/PG_VERSION missing"
 fx_new; add_pg_bin 14; rm "$FX/var/lib/postgresql/16/main/PG_VERSION"; run_diag
 chk "PostgreSQL 14 and 16 installed, fresh volume, no configured cluster: not determinable (two warnings)" parsed 0 2
+fx_new; add_pg_bin 14; rm "$FX/var/lib/postgresql/16/main/PG_VERSION"
+mkdir -p "$FX/etc/default/postgresql"; : > "$FX/etc/default/postgresql/14-main"; run_diag
+chk "PostgreSQL 14 and 16 installed, fresh volume: the UniFi cluster default 14 is used" has "${FX}/var/lib/postgresql/14/main/PG_VERSION missing"
 fx_new; mv "$FX/usr/lib/postgresql/16" "$FX/usr/lib/postgresql/17"; mkdir -p "$FX/var/lib/postgresql/17/main"; echo 17 > "$FX/var/lib/postgresql/17/main/PG_VERSION"
 set_unit postgresql@17-main; rm "$FX/units/postgresql@16-main"; run_diag
 chk "PostgreSQL major 17 is followed (no fixed 14/16): exit 0" rc_is 0

@@ -493,7 +493,7 @@ diagnose_unifi_services() {
 # tests/diagnostics-regression.sh); not sourced because the entrypoint runs startup logic on load.
 select_pg_major() {
     local root="$1" path major start
-    local -a installed=() clusters=() usable=() configured=()
+    local -a installed=() clusters=() usable=() configured=() unifi=()
     for path in "$root"/usr/lib/postgresql/*/bin/postgres; do
         [ -x "$path" ] || continue
         path="${path#"$root"/usr/lib/postgresql/}"
@@ -544,7 +544,16 @@ select_pg_major() {
         printf '%s\n' "${configured[0]}"
         return 0
     fi
-    printf '%s\n' "Cannot choose a PostgreSQL major: installed ${installed[*]:-none}, auto-start clusters in /etc/postgresql ${configured[*]:-none}"
+    # UniFi ships no /etc/postgresql; its pg-cluster-setup creates the cluster from this file.
+    for major in ${installed[@]+"${installed[@]}"}; do
+        [ -f "$root/etc/default/postgresql/$major-main" ] || continue
+        unifi+=("$major")
+    done
+    if [ "${#unifi[@]}" -eq 1 ]; then
+        printf '%s\n' "${unifi[0]}"
+        return 0
+    fi
+    printf '%s\n' "Cannot choose a PostgreSQL major: installed ${installed[*]:-none}, auto-start clusters in /etc/postgresql ${configured[*]:-none}, UniFi cluster defaults in /etc/default/postgresql ${unifi[*]:-none}"
     return 1
 }
 
