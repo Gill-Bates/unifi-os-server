@@ -14,10 +14,6 @@
 </p>
 
 <p align="center">
-  Independent community packaging; not affiliated with, endorsed by, or sponsored by Ubiquiti Inc.
-</p>
-
-<p align="center">
   <a href="https://github.com/Gill-Bates/unifi-os-server/releases">
     <img src="https://img.shields.io/github/v/release/Gill-Bates/unifi-os-server?label=version&color=blue" alt="Latest Release">
   </a>
@@ -315,6 +311,12 @@ flowchart TB
 ```
 
 </details>
+
+---
+
+## Disclaimer
+
+This project is not affiliated with, endorsed by, or sponsored by Ubiquiti Inc. UniFi and Ubiquiti are trademarks or registered trademarks of Ubiquiti Inc.
 
 ---
 
