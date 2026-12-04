@@ -2,9 +2,8 @@
 # Regression baseline for docker/diagnostics.sh, run against mock programs only.
 # Usage: tests/diagnostics-regression.sh [-v]   (exit 0 = no unexpected result)
 #
-# diagnostics.sh hard-codes /proc, /sys, /usr/lib, /var/lib, /data ... and offers no override.
-# The suite therefore runs a copy whose absolute paths gain a ${DIAG_FX} prefix; the copy is
-# proven identical to the original apart from that prefix (see prepare_script_copy).
+# The suite runs the original script; DIAGNOSTICS_ROOT points its absolute system paths
+# (/proc, /sys, /usr/lib, /var/lib, /data ...) into a fixture directory.
 #
 # Result kinds: PASS = current behaviour that must stay; XFAIL = desired behaviour that the
 # current script does not have yet (expected to fail); XPASS or FAIL = the suite exits 1.
@@ -28,7 +27,8 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/diagnostics-regression.XXXXXX")" || exit 1
 N_PASS=0; N_FAIL=0; N_XFAIL=0; N_XPASS=0
 XFAIL_LIST=()
 FX=""; OUT="$WORK/out"; RC=0
-DUT="$WORK/diagnostics-under-test.sh"
+DUT="$SRC"
+DIAG_ARGS=()
 MOCKDIR="$WORK/mock"; TOOLDIR="$WORK/tools"; MOCKPATH="$MOCKDIR:$TOOLDIR"
 
 # ---------------------------------------------------------------------------
@@ -58,14 +58,6 @@ timed_run() { local t0=$SECONDS; run_diag "$@"; ELAPSED=$((SECONDS - t0)); }
 # ---------------------------------------------------------------------------
 # Script copy, tool box and mock programs
 # ---------------------------------------------------------------------------
-prepare_script_copy() {
-    local paths="proc|sys|usr/lib|var/lib|persistent|var/log|data|srv|etc/rabbitmq|sbin/ubnt-tools"
-    sed -E "s#(^|[^A-Za-z0-9_./\$-])(/($paths))#\1\${DIAG_FX}\2#g" "$SRC" > "$DUT"
-    sed "s#\${DIAG_FX}##g" "$DUT" | cmp -s - "$SRC" \
-        || { echo "ABORT: path-rewritten copy differs from $SRC beyond the prefix" >&2; exit 1; }
-    "$BASH_BIN" -n "$DUT" || { echo "ABORT: rewritten copy does not parse" >&2; exit 1; }
-}
-
 make_toolbox() {
     mkdir -p "$TOOLDIR" "$MOCKDIR"
     local t p
@@ -172,12 +164,12 @@ fx_new() {
 }
 
 run_diag() {   # run_diag [VAR=value ...]
-    env -i PATH="${DIAG_PATHDIR:-$MOCKPATH}" HOME="$WORK" LC_ALL=C.UTF-8 TERM=xterm DIAG_FX="$FX" "$@" \
-        "$(command -v timeout)" "${DIAG_TIMEOUT:-60}" "$BASH_BIN" "$DUT" >"$OUT" 2>&1 </dev/null
+    env -i PATH="${DIAG_PATHDIR:-$MOCKPATH}" HOME="$WORK" LC_ALL=C.UTF-8 TERM=xterm DIAG_FX="$FX" DIAGNOSTICS_ROOT="$FX" "$@" \
+        "$(command -v timeout)" "${DIAG_TIMEOUT:-60}" "$BASH_BIN" "$DUT" ${DIAG_ARGS[@]+"${DIAG_ARGS[@]}"} >"$OUT" 2>&1 </dev/null
     RC=$?
 }
 run_diag_tty() {  # same, but stdout is a pseudo terminal
-    env -i PATH="$MOCKPATH" HOME="$WORK" LC_ALL=C.UTF-8 TERM=xterm DIAG_FX="$FX" "$@" \
+    env -i PATH="$MOCKPATH" HOME="$WORK" LC_ALL=C.UTF-8 TERM=xterm DIAG_FX="$FX" DIAGNOSTICS_ROOT="$FX" "$@" \
         "$(command -v timeout)" 60 "$(command -v script)" -qec "$BASH_BIN $DUT" /dev/null >"$OUT" 2>&1 </dev/null
     RC=$?
 }
@@ -192,7 +184,7 @@ journal_lines() {  # journal_lines <count> <printf template with one %d>
 }
 
 # ===========================================================================
-prepare_script_copy; make_toolbox; make_mocks
+make_toolbox; make_mocks
 
 # --- Build contract: parser expressions of build.sh must still exist --------
 chk "build.sh keeps the summary grep expression" grep -qF "grep -qE 'Failures[[:space:]]*:'" "$BUILD_SH"
@@ -270,8 +262,18 @@ fx_new; set_unit unifi-core activating; run_diag
 chk "required unifi-core activating: WARN only" parsed 0 1
 fx_new; set_unit ulp-go inactive disabled; run_diag
 chk "optional inactive+disabled: INFO row, no counter" bash -c "grep -qF 'inactive (disabled)' '$OUT' && grep -qF 'Warnings  : 0' '$OUT'"
-fx_new; set_unit nginx inactive enabled; run_diag
-chk "required supporting service inactive: warning only (current classification)" bash -c "grep -qF 'state: inactive' '$OUT' && grep -qF 'Failures  : 0' '$OUT'"
+for u in unifi-core unifi postgresql@16-main mongodb rabbitmq-server nginx; do
+    for en in enabled disabled; do
+        fx_new; set_unit "$u" inactive "$en"; run_diag
+        chk "required $u inactive+$en: FAIL counted" parsed 1 0
+    done
+    fx_new; set_unit "$u" failed enabled; run_diag
+    chk "required $u failed: FAIL counted" parsed 1 0
+    fx_new; set_unit "$u" activating; run_diag
+    chk "required $u activating: WARN only" parsed 0 1
+done
+fx_new; touch "$FX/ctl/fail"; run_diag
+chk "dead systemctl: one NOT CHECKABLE row per service section, not one per unit" bash -c "[ \$(grep -cF 'unit states not checked' '$OUT') -eq 2 ]"
 fx_new; set_unit nginx 'a|b' enabled; run_diag
 chk "supporting unit state containing | keeps its full text" has "state: a|b"
 fx_new; set_unit rabbitmq-server failed enabled 0
@@ -425,9 +427,30 @@ chk "FORCE_COLOR=1 without TTY: colours are emitted" has_escape
 fx_new; run_diag_tty
 chk "TTY: colours are emitted" has_escape
 fx_new; run_diag_tty NO_COLOR=1
-xchk "NO_COLOR=1 on a TTY disables colours" "NO_COLOR is not read" no_escape
+chk "NO_COLOR=1 on a TTY disables colours" no_escape
 fx_new; run_diag_tty TERM=dumb
-xchk "TERM=dumb on a TTY disables colours" "TERM is not read" no_escape
+chk "TERM=dumb on a TTY disables colours" no_escape
+fx_new; run_diag_tty NO_COLOR=1 FORCE_COLOR=1
+chk "NO_COLOR takes priority over FORCE_COLOR" no_escape
+fx_new; run_diag NO_COLOR=1 FORCE_COLOR=1
+chk "NO_COLOR takes priority over FORCE_COLOR without a TTY" no_escape
+fx_new; run_diag FORCE_COLOR=1 TERM=dumb
+chk "FORCE_COLOR=1 overrides TERM=dumb" has_escape
+fx_new; run_diag_tty NO_COLOR=
+chk "empty NO_COLOR does not disable colours" has_escape
+
+# --- Arguments and path override ------------------------------------------------------------------
+fx_new; DIAG_ARGS=(--help); run_diag; DIAG_ARGS=()
+chk "--help: exit 0, usage with colour priority, no checks run" bash -c "[ $RC -eq 0 ] && grep -qF 'NO_COLOR' '$OUT' && grep -qF 'DIAGNOSTICS_ROOT' '$OUT' && ! grep -qF 'Failures  :' '$OUT'"
+fx_new; DIAG_ARGS=(-h); run_diag; DIAG_ARGS=()
+chk "-h behaves like --help" rc_is 0
+fx_new; DIAG_ARGS=(--bogus); run_diag; DIAG_ARGS=()
+chk "unknown argument: exit 64, message and usage, no checks run" bash -c "[ $RC -eq 64 ] && grep -qF 'unknown argument: --bogus' '$OUT' && grep -qF 'usage: diagnostics' '$OUT' && ! grep -qF 'Failures  :' '$OUT'"
+fx_new; DIAG_ARGS=("$(printf 'a\033[31mb')"); run_diag; DIAG_ARGS=()
+chk "unknown argument with control characters is printed sanitised" no_escape
+fx_new; run_diag DIAGNOSTICS_ROOT=relative/path
+chk "DIAGNOSTICS_ROOT relative: rejected with a warning naming the variable" has "invalid value (expected an absolute path"
+chk "DIAGNOSTICS_ROOT invalid: summary still reached" has "Failures  :"
 
 # --- Environment validation (F7) --------------------------------------------------------------------
 for v in DIAGNOSTICS_WARN_RAM_MB DIAGNOSTICS_CRIT_DISK_MB DIAGNOSTICS_JOURNAL_MAX_LINES; do
