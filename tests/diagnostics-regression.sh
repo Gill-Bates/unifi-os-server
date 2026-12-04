@@ -1,12 +1,6 @@
 #!/usr/bin/env bash
-# Regression baseline for docker/diagnostics.sh, run against mock programs only.
-# Usage: tests/diagnostics-regression.sh [-v]   (exit 0 = no unexpected result)
-#
-# The suite runs the original script; DIAGNOSTICS_ROOT points its absolute system paths
-# (/proc, /sys, /usr/lib, /var/lib, /data ...) into a fixture directory.
-#
-# Result kinds: PASS = current behaviour that must stay; XFAIL = desired behaviour that the
-# current script does not have yet (expected to fail); XPASS or FAIL = the suite exits 1.
+# Regression suite for docker/diagnostics.sh against mock programs; -v lists passes.
+# DIAGNOSTICS_ROOT points the script's system paths into a fixture; FAIL or XPASS exits 1.
 
 set -uo pipefail
 
@@ -123,12 +117,7 @@ EOF
 [ -e "$DIAG_FX/pg/hang" ] && exec sleep 600
 [ -e "$DIAG_FX/pg/timeout" ] && exit 124
 [ -e "$DIAG_FX/pg/fail" ] && { echo "psql: error: connection to server failed" >&2; exit 2; }
-case "${@: -1}" in
-  *"datname='"*) db="$(sed "s/.*datname='\(.*\)'.*/\1/" <<<"${@: -1}")"
-                 grep -qxF -- "$db" "$DIAG_FX/pg/databases" && echo 1 ;;
-  *) cat "$DIAG_FX/pg/databases" ;;
-esac
-exit 0
+cat "$DIAG_FX/pg/databases"
 EOF
 }
 
@@ -195,6 +184,7 @@ build_parse() {  # the exact expressions of build.sh against the captured output
     SUM_WARN="$(sed -nE 's/.*Warnings[[:space:]]*:[[:space:]]*([0-9]+).*/\1/p' "$OUT" | head -1)"
     grep -qE 'Failures[[:space:]]*:' "$OUT"
 }
+parsed_failures() { build_parse && [ "$SUM_FAIL" = "$1" ]; }
 parsed() { build_parse && [ "$SUM_FAIL" = "$1" ] && [ "$SUM_WARN" = "$2" ]; }
 
 # --- Exit codes, counters, summary ------------------------------------------
@@ -265,10 +255,10 @@ chk "optional inactive+disabled: INFO row, no counter" bash -c "grep -qF 'inacti
 for u in unifi-core unifi postgresql@16-main mongodb rabbitmq-server nginx; do
     for en in enabled disabled; do
         fx_new; set_unit "$u" inactive "$en"; run_diag
-        chk "required $u inactive+$en: FAIL counted" has "Failures  : 1"
+        chk "required $u inactive+$en: FAIL counted" parsed_failures 1
     done
     fx_new; set_unit "$u" failed enabled; run_diag
-    chk "required $u failed: FAIL counted" has "Failures  : 1"
+    chk "required $u failed: FAIL counted" parsed_failures 1
     fx_new; set_unit "$u" activating; run_diag
     chk "required $u activating: WARN, no failure" bash -c "grep -qF 'Failures  : 0' '$OUT' && ! grep -qF 'Warnings  : 0' '$OUT'"
 done
@@ -328,7 +318,7 @@ chk "failing ss: one NOT CHECKABLE warning, no failure" bash -c "grep -qF 'NOT C
 chk "failing ss: Failures 0, Warnings 1" parsed 0 1
 fx_new; touch "$FX/ss.hang"; timed_run DIAGNOSTICS_QUERY_TIMEOUT=1
 chk "hanging ss: NOT CHECKABLE with timeout reason, no failure" bash -c "grep -qF 'NOT CHECKABLE — ss failed (timed out after 1s)' '$OUT'" 
-chk "hanging ss: Failures 0" has "Failures  : 0"
+chk "hanging ss: Failures 0" parsed_failures 0
 
 # --- Volumes -----------------------------------------------------------------------
 fx_new; rm -r "${FX:?}/srv"; run_diag
@@ -352,6 +342,12 @@ fx_new; echo 1073741824 > "$FX/sys/fs/cgroup/memory.max"; run_diag
 chk "cgroup limit 1 GB: RAM failure below spec minimum" has "1024 MB (container limit) — below official minimum"
 fx_new; echo 2684354560 > "$FX/sys/fs/cgroup/memory.max"; run_diag
 chk "cgroup limit 2.5 GB: RAM warning" has "meets spec minimum, OOM-prone under load"
+fx_new; echo max > "$FX/sys/fs/cgroup/memory.max"; : > "$FX/proc/meminfo"; run_diag
+chk "memory.max=max and unreadable MemTotal: RAM NOT CHECKABLE" has "NOT CHECKABLE — memory size unknown"
+chk "memory.max=max and unreadable MemTotal: no RAM OK row" lacks "MB (host total"
+fx_new; echo garbage > "$FX/sys/fs/cgroup/memory.max"; run_diag
+chk "garbage memory.max: RAM NOT CHECKABLE, run continues" has "NOT CHECKABLE — memory size unknown (memory.max='garbage'"
+chk "garbage memory.max: summary still reached" has "Failures  :"
 fx_new; echo 4096 > "$FX/df.default"; run_diag
 chk "low free disk on data dir: Disk failure" has "4 MB free on"
 fx_new; rm "$FX/sys/fs/cgroup/cgroup.controllers"; run_diag
@@ -376,12 +372,15 @@ fx_new; rm "$FX/sbin/ubnt-tools"; run_diag
 chk "ubnt-tools absent: info row only" has "ubnt-tools not present — skipped"
 fx_new; printf '#!/bin/sh\necho board.other=x\n' > "$FX/sbin/ubnt-tools"; run_diag
 chk "console model unresolved: failure with hint" row_then "unresolved — unifi-core cannot start" "Unsupported console model"
+fx_new; printf '#!/bin/sh\necho "ubnt-tools: boom" >&2\nexit 3\n' > "$FX/sbin/ubnt-tools"; run_diag
+chk "ubnt-tools exits non-zero with no output: NOT CHECKABLE warning, no failure" bash -c "grep -qF 'NOT CHECKABLE — ubnt-tools id failed (exit status 3)' '$OUT' && ! grep -qF 'unresolved' '$OUT' && grep -qF 'Failures  : 0' '$OUT'"
 fx_new; rm "$FX/var/lib/unifi/system.properties"; run_diag
 chk "system.properties missing: warning with hint" row_then "system.properties missing" "Devices cannot adopt"
 fx_new; : > "$FX/var/lib/unifi/system.properties"; run_diag
 chk "system_ip not set: warning" has "not set in system.properties"
 fx_new; printf 'system_ip=10.0.0.5\nsystem_ip=10.0.0.6\n' > "$FX/var/lib/unifi/system.properties"; run_diag
-chk "duplicate system_ip lines are reported as one controlled value" bash -c "! grep -qF '10.0.0.6' '$OUT' && ! grep -qF '10.0.0.5' '$OUT' || grep -qiE 'multiple|duplicate' '$OUT'"
+chk "duplicate system_ip lines: last value used and flagged" has "10.0.0.6 (key defined multiple times, last value used)"
+chk "duplicate system_ip lines: the first value is not shown" lacks "10.0.0.5"
 fx_new; { printf 'system_ip='; head -c 3000000 /dev/zero | tr '\0' A; echo; } > "$FX/var/lib/unifi/system.properties"; run_diag
 chk "oversized system_ip value is bounded in the output" bash -c "[ \$(wc -c < '$OUT') -lt 100000 ]"
 fx_new; printf 'bad\033[31muuid\n' > "$FX/data/uos_uuid"; run_diag
@@ -396,6 +395,14 @@ fx_new; printf '%s\n' '2026-01-01T00:00:00+0000 host kernel: something broke' > 
 chk "one journal error: warning, exit 1" bash -c "grep -qF '1 error-level entries' '$OUT' && [ $RC -eq 1 ]"
 fx_new; printf '%s\n' '2026-01-01T00:00:00+0000 host smartd[1]: noise' '-- Journal begins' > "$FX/journal/global"; run_diag
 chk "known noise lines are filtered out" has "No error-level journal entries"
+for n in 'unifi[1]: user: unifi' 'unifi[1]: data: x' 'unifi[1]: tmpfs: x' 'unifi[1]: Warning: Could not mount tmpfs' \
+         'unifi[1]: Skipping load-environment' 'unifi[1]: init-uos complete' \
+         'pre-start[1]: createuser: error: creation of new role failed: ERROR:  role "unifi-core" already exists'; do
+    fx_new; printf '%s\n' "2026-01-01T00:00:00+0000 host $n" > "$FX/journal/global"; run_diag
+    chk "noise pattern is filtered: $n" has "No error-level journal entries"
+done
+fx_new; printf '%s\n' '2026-01-01T00:00:00+0000 host unifi[1]: real failure' > "$FX/journal/global"; run_diag
+chk "a non-noise unifi line is kept" has "1 error-level entries"
 fx_new; rm "$FX/units/systemd-journald"; run_diag
 chk "journald not running: warning and summary reached" bash -c "grep -qF 'journald not running' '$OUT' && grep -qF 'Warnings  : 1' '$OUT'"
 fx_new; touch "$FX/journal/global-fail"; run_diag

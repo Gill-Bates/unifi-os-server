@@ -46,6 +46,10 @@ cleanup() {
     if [[ -n "${OUTPUT_TAR_TMP:-}" && -f "$OUTPUT_TAR_TMP" ]]; then
         rm -f "$OUTPUT_TAR_TMP"
     fi
+    # The OCI intermediate is never a deliverable, also not after a failed save.
+    if [[ -n "${OCI_TAR:-}" ]]; then
+        rm -f "$OCI_TAR"
+    fi
 }
 
 trap cleanup EXIT
@@ -268,6 +272,7 @@ if timeout 900 podman --root "$STORAGE_BASE" save --format oci-archive -o "$OCI_
     fi
 else
     log "OCI save failed, trying direct docker-archive..."
+    rm -f "$OCI_TAR"
     timeout 900 podman --root "$STORAGE_BASE" save --format docker-archive -o "$OUTPUT_TAR" "$IMAGE_NAME"
 fi
 

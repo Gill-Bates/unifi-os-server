@@ -31,21 +31,43 @@ function countSeverity(results, severity) {
   return count;
 }
 
+const SEVERITIES = new Set(['UNKNOWN', 'LOW', 'MEDIUM', 'HIGH', 'CRITICAL']);
+const isString = (value) => typeof value === 'string' && value !== '';
+
+function validateVulnerabilities(vulnerabilities) {
+  if (vulnerabilities === undefined || vulnerabilities === null) {
+    return null;
+  }
+  if (!Array.isArray(vulnerabilities)) {
+    return 'Vulnerabilities is not an array';
+  }
+  for (const vuln of vulnerabilities) {
+    if (!isObject(vuln) || !isString(vuln.VulnerabilityID) || !isString(vuln.PkgName) || !SEVERITIES.has(vuln.Severity)) {
+      return 'a vulnerability entry lacks VulnerabilityID, PkgName or a known Severity';
+    }
+  }
+  return null;
+}
+
 function validateStructure(report) {
   if (!isObject(report) || !Number.isInteger(report.SchemaVersion)) {
     return 'not a Trivy report (SchemaVersion missing)';
   }
-  const results = report.Results === undefined || report.Results === null ? [] : report.Results;
-  if (!Array.isArray(results)) {
-    return 'Results is not an array';
+  if (!Array.isArray(report.Results) || report.Results.length === 0) {
+    return 'Results is missing or empty, so no scanned packages are proven';
   }
-  for (const result of results) {
-    if (!isObject(result)) {
-      return 'Results contains a non-object entry';
+  for (const result of report.Results) {
+    if (!isObject(result) || !isString(result.Target) || !isString(result.Class)) {
+      return 'Results contains an entry without Target and Class';
     }
-    if (result.Vulnerabilities !== undefined && result.Vulnerabilities !== null && !Array.isArray(result.Vulnerabilities)) {
-      return 'Vulnerabilities is not an array';
+    const error = validateVulnerabilities(result.Vulnerabilities);
+    if (error) {
+      return error;
     }
+  }
+  // Trivy emits an os-pkgs result for a detected OS even when it has no findings; without one the scan proves nothing.
+  if (!report.Results.some((result) => result.Class === 'os-pkgs')) {
+    return 'no OS package result: the scan did not cover the image OS packages';
   }
   return null;
 }
@@ -76,16 +98,34 @@ function validateMapping(report, { arch, imageRef, imageId, imageDigest }) {
   return null;
 }
 
-// Keeps only the metadata the mapping check needs; build history and image environment can hold credentials.
-function reduceMetadata(meta) {
+const pick = (source, keys) => Object.fromEntries(keys.filter((key) => typeof source[key] === 'string').map((key) => [key, source[key]]));
+const stringList = (value) => (Array.isArray(value) ? value.filter((entry) => typeof entry === 'string') : []);
+
+// Publishes an explicit allowlist; build history, image environment and unknown fields can hold credentials or paths.
+function reducedReport(report) {
+  const meta = isObject(report.Metadata) ? report.Metadata : {};
   const config = isObject(meta.ImageConfig) ? meta.ImageConfig : {};
-  const reduced = {
-    ImageID: meta.ImageID,
-    RepoTags: meta.RepoTags,
-    RepoDigests: meta.RepoDigests,
-    ImageConfig: { architecture: config.architecture, os: config.os }
+  return {
+    SchemaVersion: report.SchemaVersion,
+    ...pick(report, ['ArtifactName', 'ArtifactType']),
+    ...(isObject(report.Trivy) ? { Trivy: pick(report.Trivy, ['Version']) } : {}),
+    Metadata: {
+      ...pick(meta, ['ImageID']),
+      RepoTags: stringList(meta.RepoTags),
+      RepoDigests: stringList(meta.RepoDigests),
+      ImageConfig: pick(config, ['architecture', 'os'])
+    },
+    Results: report.Results.map((result) => ({
+      ...pick(result, ['Target', 'Class', 'Type']),
+      ...(Array.isArray(result.Vulnerabilities)
+        ? {
+          Vulnerabilities: result.Vulnerabilities.map((vuln) => pick(vuln, [
+            'VulnerabilityID', 'PkgName', 'InstalledVersion', 'FixedVersion', 'Severity', 'Title', 'PrimaryURL'
+          ]))
+        }
+        : {})
+    }))
   };
-  return JSON.parse(JSON.stringify(reduced));
 }
 
 /**
@@ -114,13 +154,17 @@ function prepareTrivyReport({ raw, arch, imageRef, imageId, imageDigest }) {
     return invalid(mappingError);
   }
 
-  const results = report.Results || [];
+  const results = report.Results;
   const secretCount = results.reduce((sum, result) => sum + (Array.isArray(result.Secrets) ? result.Secrets.length : 0), 0);
   if (secretCount > 0) {
     return unsafe(`secret scanner reported ${secretCount} match(es); the report is not published`);
   }
 
-  const prepared = { ...report, Metadata: reduceMetadata(report.Metadata) };
+  const prepared = reducedReport(report);
+  const publishedError = validateStructure(prepared) || validateMapping(prepared, { arch, imageRef, imageId, imageDigest });
+  if (publishedError) {
+    return invalid(`the reduced report is not valid: ${publishedError}`);
+  }
   const content = `${JSON.stringify(prepared, null, 2)}\n`;
   for (const [label, pattern] of SENSITIVE_PATTERNS) {
     if (pattern.test(content)) {
@@ -131,9 +175,45 @@ function prepareTrivyReport({ raw, arch, imageRef, imageId, imageDigest }) {
   return {
     ok: true,
     content,
-    critical: countSeverity(results, 'CRITICAL'),
-    high: countSeverity(results, 'HIGH')
+    critical: countSeverity(prepared.Results, 'CRITICAL'),
+    high: countSeverity(prepared.Results, 'HIGH')
   };
 }
 
-module.exports = { prepareTrivyReport };
+/**
+ * Decides per architecture whether a report becomes a release asset.
+ * @param {object} input
+ * @param {object} input.summary Per arch `{status, critical, high}` from the build's summary step; not mutated.
+ * @param {function(string): ?string} input.readReport Returns the raw report of an arch or null.
+ * @param {function(string): object} input.imageFor Returns `{imageRef, imageId, imageDigest}` for an arch.
+ * @param {function(string): string} input.urlFor Durable asset URL of an arch.
+ * @returns {{trivy: object, assets: Array<{name: string, data: Buffer}>, warnings: string[]}}
+ *   `trivy` is the notes input; a rejected report has status 'invalid' (never zero counts).
+ */
+function selectTrivyReports({ summary, readReport, imageFor, urlFor }) {
+  const trivy = {};
+  const assets = [];
+  const warnings = [];
+  for (const arch of Object.keys(summary)) {
+    const result = { ...summary[arch] };
+    trivy[arch] = result;
+    if (result.status !== 'ok') {
+      continue;
+    }
+    const prepared = prepareTrivyReport({ raw: readReport(arch) || '', arch, ...imageFor(arch) });
+    let rejection = prepared.ok ? null : { kind: prepared.kind, reason: prepared.reason };
+    if (prepared.ok && (String(prepared.critical) !== result.critical || String(prepared.high) !== result.high)) {
+      rejection = { kind: 'invalid', reason: 'finding counts differ from the Trivy summary step' };
+    }
+    if (rejection) {
+      warnings.push(`Trivy report (${arch}) is not published as a release asset (${rejection.kind}): ${rejection.reason}`);
+      result.status = 'invalid';
+      continue;
+    }
+    assets.push({ name: `trivy-${arch}.json`, data: Buffer.from(prepared.content) });
+    result.reportUrl = urlFor(arch);
+  }
+  return { trivy, assets, warnings };
+}
+
+module.exports = { prepareTrivyReport, selectTrivyReports };

@@ -4,7 +4,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
-const { publishRelease, createGithubClient, ReleaseConflictError } = require('../.github/scripts/release-publish.js');
+const { publishRelease, planPublication, executePublication, createGithubClient, ReleaseConflictError } = require('../.github/scripts/release-publish.js');
 
 const assets = [
   { name: 'trivy-amd64.json', data: Buffer.from('{"a":1}\n') },
@@ -57,15 +57,15 @@ const kinds = (client) => client.calls.map((c) => c[0]);
 test('create: draft, upload both assets, verify, publish last', async () => {
   const client = fakeClient();
   assert.deepEqual(await run(client), { outcome: 'published', releaseId: 1 });
-  assert.deepEqual(kinds(client), ['createDraft', 'upload', 'upload', 'publish']);
+  assert.deepEqual(kinds(client), ['createDraft', 'upload', 'upload', 'download', 'download', 'publish']);
   assert.equal(client.calls[0][1].make_latest, undefined, 'make_latest is only sent on publish');
-  assert.equal(client.calls[3][2].make_latest, 'true');
+  assert.equal(client.calls.at(-1)[2].make_latest, 'true');
 });
 
 test('create: digests are computed by download when the API gives none', async () => {
   const client = fakeClient({ digestInApi: false });
   await run(client);
-  assert.equal(kinds(client).filter((k) => k === 'download').length, 2);
+  assert.equal(kinds(client).filter((k) => k === 'download').length, 4, 'planning hash and pre-publish check per asset');
   assert.equal(kinds(client).at(-1), 'publish');
 });
 
@@ -109,10 +109,58 @@ test('failed verification leaves the draft unpublished', async () => {
   assert.ok(!kinds(client).includes('publish'));
 });
 
-test('ambiguous release state fails before any mutation', async () => {
-  const two = [{ id: 1, draft: false, tag_name: 'v5.1.42', assets: [] }, { id: 2, draft: false, tag_name: 'v5.1.42', assets: [] }];
-  const client = fakeClient({ releases: two });
-  await assert.rejects(run(client), ReleaseConflictError);
+test('several releases for one tag, of any kind, fail before any mutation', async () => {
+  const release = (id, draft) => ({ id, draft, tag_name: 'v5.1.42', assets: [] });
+  for (const releases of [[release(1, false), release(2, false)], [release(1, true), release(2, true)], [release(1, false), release(2, true)]]) {
+    const client = fakeClient({ releases });
+    await assert.rejects(run(client), ReleaseConflictError);
+    assert.deepEqual(kinds(client), []);
+  }
+});
+
+test('published release with an extra asset is a conflict and untouched', async () => {
+  const extra = stored(72, { name: 'old.json', data: Buffer.from('{}') });
+  const client = fakeClient({ releases: [{ id: 7, draft: false, tag_name: 'v5.1.42', assets: [stored(70, assets[0]), stored(71, assets[1]), extra] }] });
+  await assert.rejects(run(client), (error) => error instanceof ReleaseConflictError && /old\.json \(unexpected\)/.test(error.message));
+  assert.deepEqual(kinds(client), []);
+});
+
+test('resume draft: an unexpected asset is deleted, then the draft is verified and published', async () => {
+  const extra = stored(72, { name: 'old.json', data: Buffer.from('{}') });
+  const client = fakeClient({ releases: [{ id: 5, draft: true, tag_name: 'v5.1.42', assets: [stored(50, assets[0]), stored(51, assets[1]), extra] }] });
+  await run(client);
+  assert.deepEqual(client.calls.filter((c) => c[0] === 'deleteAsset'), [['deleteAsset', 72]]);
+  assert.equal(kinds(client).at(-1), 'publish');
+});
+
+test('resume draft: incomplete uploads are replaced before publishing', async () => {
+  const partial = { ...stored(50, assets[0]), state: 'starter', digest: null };
+  const client = fakeClient({ releases: [{ id: 5, draft: true, tag_name: 'v5.1.42', assets: [partial, stored(51, assets[1])] }] });
+  await run(client);
+  assert.deepEqual(client.calls.filter((c) => c[0] === 'deleteAsset'), [['deleteAsset', 50]]);
+  assert.deepEqual(client.calls.filter((c) => c[0] === 'upload'), [['upload', 'trivy-amd64.json']]);
+  assert.equal(kinds(client).at(-1), 'publish');
+});
+
+test('a draft whose API digest lies is caught by hashing the downloaded bytes', async () => {
+  const client = fakeClient();
+  const upload = client.uploadAsset;
+  client.uploadAsset = async (id, name, data) => {
+    await upload(id, name, data);
+    const held = client.releases[0].assets.find((a) => a.name === name);
+    held.data = Buffer.from('X'.repeat(data.length));
+  };
+  await assert.rejects(run(client), /download-mismatch/);
+  assert.ok(!kinds(client).includes('publish'));
+});
+
+test('an empty asset list or a missing required report never publishes', async () => {
+  const client = fakeClient();
+  await assert.rejects(publishRelease({ client, tagName: 'v5.1.42', params, assets: [] }), TypeError);
+  await assert.rejects(
+    publishRelease({ client, tagName: 'v5.1.42', params, assets: [assets[0]], requiredNames: assets.map((a) => a.name) }),
+    /trivy-arm64\.json/
+  );
   assert.deepEqual(kinds(client), []);
 });
 
@@ -139,4 +187,27 @@ test('github client adapter maps to the REST endpoints', async () => {
   assert.equal(seen[0][1].draft, true);
   assert.equal(seen[1][1].draft, false);
   assert.equal((await client.downloadAsset(4)).toString(), 'hi');
+});
+
+test('planning is read-only and a published mismatch aborts before any mutation', async () => {
+  const wrong = { ...stored(70, assets[0]), digest: digestOf(Buffer.from('other')) };
+  const client = fakeClient({ releases: [{ id: 7, draft: false, tag_name: 'v5.1.42', assets: [wrong] }] });
+  await assert.rejects(planPublication({ client, tagName: 'v5.1.42', assets }), ReleaseConflictError);
+  assert.deepEqual(kinds(client).filter((k) => k !== 'download'), []);
+});
+
+test('plan then execute: a valid plan publishes only on execute', async () => {
+  const client = fakeClient();
+  const publication = await planPublication({ client, tagName: 'v5.1.42', assets });
+  assert.deepEqual(kinds(client), []);
+  await executePublication({ client, tagName: 'v5.1.42', params, assets, publication });
+  assert.equal(kinds(client).at(-1), 'publish');
+});
+
+test('resumed draft drops a stale report that is no longer expected', async () => {
+  const stale = stored(60, assets[1]);
+  const client = fakeClient({ releases: [{ id: 5, draft: true, tag_name: 'v5.1.42', assets: [stored(50, assets[0]), stale] }] });
+  await publishRelease({ client, tagName: 'v5.1.42', params, assets: [assets[0]] });
+  assert.deepEqual(client.calls.filter((c) => c[0] === 'deleteAsset'), [['deleteAsset', 60]]);
+  assert.equal(client.releases[0].assets.some((a) => a.name === 'trivy-arm64.json'), false);
 });

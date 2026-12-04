@@ -287,7 +287,7 @@ Start with the built-in diagnostic tool — it covers most common failure scenar
 docker exec -it <container_name> diagnostics
 ```
 
-It checks services, databases, ports, disk space, volume mounts, and recent journal errors. Exit code `0` means all checks passed.
+It checks services, databases, ports, disk space, volume mounts, and recent journal errors. Exit code `0` means all checks passed, `1` means warnings or failures, `2` means required tools are missing. `diagnostics --help` lists the options; colour can be disabled with `NO_COLOR=1`.
 
 For issues the tool doesn't resolve:
 

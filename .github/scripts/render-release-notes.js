@@ -40,11 +40,13 @@ function decodeEntities(text) {
 }
 
 // Escapes untrusted text so it renders as literal text in GFM, also inside table cells.
-function escapeMarkdown(text) {
-  return String(text)
+function escapeMarkdown(text, wordBefore = false) {
+  const prefix = wordBefore ? 'a' : '';
+  return (prefix + String(text))
     .replace(/[\\`*_[\]<>|~]/g, '\\$&')
     .replace(/&(?=#?[0-9a-z]+;)/gi, '\\&')
-    .replace(/(?<![A-Za-z0-9_])@(?=[A-Za-z0-9_])|#(?=[0-9])/g, '$&\u200b');
+    .replace(/(?<![A-Za-z0-9_])@(?=[A-Za-z0-9_])|#(?=[0-9])|(?<![A-Za-z0-9_])GH-(?=[0-9])/gi, '$&\u200b')
+    .slice(prefix.length);
 }
 
 // Returns a normalized http(s) URL that is safe inside a Markdown link destination, or null.
@@ -130,9 +132,9 @@ function htmlToMarkdown(html) {
     const collapsed = decodeEntities(raw).replace(/[\s\u00a0]+/g, ' ');
     const codeFrame = frames.find((frame) => frame.code);
     if (codeFrame) codeFrame.raw += collapsed;
-    let text = escapeMarkdown(collapsed);
+    let text = escapeMarkdown(collapsed, /[A-Za-z0-9_]$/.test(out));
     // Mentions, issue references and ordered-list markers can be split across text chunks.
-    if (/(?<![A-Za-z0-9_])@$/.test(out) ? /^\w/.test(text) : /#$/.test(out) && /^[0-9]/.test(text)) text = `\u200b${text}`;
+    if (/(?<![A-Za-z0-9_])@$/.test(out) ? /^\w/.test(text) : /(?:#|(?<![A-Za-z0-9_])GH-)$/i.test(out) && /^[0-9]/.test(text)) text = `\u200b${text}`;
     if (/(?:^|\n) *(?:(?:-|\d+\.) )?\d+$/.test(out)) text = text.replace(/^[.)](?=\s|$)/, '\\$&');
     out += /(?:^|\n) *(?:(?:-|\d+\.) )?$/.test(out)
       ? text.trimStart().replace(/^(#{1,6}(?=\s|$)|[+-](?=\s|$)|\d+[.)](?=\s|$)|[-=]+(?=\s*$))/, '\\$1')
@@ -288,15 +290,26 @@ function renderCount(result, key) {
 }
 
 function renderScanRows(trivy, runUrl) {
-  return ARCHES.map(([arch, platform]) => {
+  let artifactFallback = false;
+  let assetLinked = false;
+  const rows = ARCHES.map(([arch, platform]) => {
     const result = trivy && trivy[arch];
     const critical = renderCount(result, 'critical');
     const high = renderCount(result, 'high');
-    const report = critical === 'Unknown' || high === 'Unknown'
-      ? 'Scan unavailable'
-      : `[trivy-findings-${arch}](${runUrl}#artifacts) (expires after 90 days)`;
+    const asset = result && typeof result.reportUrl === 'string' && result.reportUrl.startsWith('https://github.com/')
+      ? safeUrl(result.reportUrl)
+      : null;
+    let report = 'Scan unavailable';
+    if (critical !== 'Unknown' && high !== 'Unknown') {
+      artifactFallback = artifactFallback || !asset;
+      assetLinked = assetLinked || Boolean(asset);
+      report = asset
+        ? `[trivy-${arch}.json](${asset})`
+        : `[trivy-findings-${arch}](${runUrl}#artifacts) (expires after 90 days)`;
+    }
     return `| ${platform} | ${critical} | ${high} | ${report} |`;
   });
+  return { rows, artifactFallback, assetLinked };
 }
 
 /**
@@ -324,6 +337,7 @@ function renderReleaseNotes(data) {
   const notes = data.notes || {};
   const notesUrl = officialUrl(notes.url) || defaultNotesUrl(version);
   const sections = NOTE_SECTIONS.flatMap(([title, key]) => renderSection(title, notes.release && notes.release[key]));
+  const scan = renderScanRows(data.trivy, runUrl);
   const pull = (tag) => `docker pull ${imageName}:${tag}`;
 
   return [
@@ -352,10 +366,13 @@ function renderReleaseNotes(data) {
     '',
     '| Architecture | Critical | High | Report |',
     '|--------------|----------|------|--------|',
-    ...renderScanRows(data.trivy, runUrl),
+    ...scan.rows,
     '',
     'Scanned with [Trivy](https://trivy.dev/) for HIGH and CRITICAL vulnerabilities; unfixed CVEs are ignored. ' +
-      'Reports are GitHub Actions artifacts and are deleted after 90 days; the counts above stay. `Unknown` means the scan result was unusable, not that nothing was found.',
+      (scan.artifactFallback
+        ? 'Reports without a release asset are GitHub Actions artifacts and are deleted after 90 days; the counts above stay. '
+        : scan.assetLinked ? 'The reports are attached to this release as assets. ' : '') +
+      '`Unknown` means the scan result was unusable, not that nothing was found.',
     '',
     '## Official UniFi Release Notes',
     '',

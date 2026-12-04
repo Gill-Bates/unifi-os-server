@@ -19,12 +19,19 @@ test('no release: create and upload everything', () => {
   assert.deepEqual(plan.upload, ['trivy-amd64.json', 'trivy-arm64.json']);
 });
 
-test('draft: uploads only what is missing and keeps foreign assets', () => {
-  const assets = [good()[0], asset('extra.txt', 1, sha('c'))];
-  const plan = planRelease({ release: { draft: true, assets }, expected });
+test('draft: uploads only what is missing and deletes unexpected assets', () => {
+  const stray = asset('extra.txt', 1, sha('c'));
+  const plan = planRelease({ release: { draft: true, assets: [good()[0], stray] }, expected });
   assert.equal(plan.action, 'resume-draft');
   assert.deepEqual(plan.upload, ['trivy-arm64.json']);
-  assert.deepEqual(plan.remove, []);
+  assert.deepEqual(plan.remove, [stray]);
+});
+
+test('draft: a duplicated asset name is deleted entirely and uploaded once', () => {
+  const copies = [asset('trivy-amd64.json', 10, sha('a'), { id: 1 }), asset('trivy-amd64.json', 10, sha('a'), { id: 2 })];
+  const plan = planRelease({ release: { draft: true, assets: [...copies, good()[1]] }, expected });
+  assert.deepEqual(plan.upload, ['trivy-amd64.json']);
+  assert.deepEqual(plan.remove.map((a) => a.id), [1, 2]);
 });
 
 test('draft: wrong or half-uploaded assets are replaced', () => {
@@ -39,10 +46,17 @@ test('complete draft needs no upload', () => {
   assert.deepEqual([plan.action, plan.upload, plan.remove], ['resume-draft', [], []]);
 });
 
-test('published with all assets (plus extras) is complete and untouched', () => {
+test('published with exactly the expected assets is complete and untouched', () => {
+  const plan = planRelease({ release: { draft: false, assets: good() }, expected });
+  assert.deepEqual([plan.action, plan.upload, plan.remove], ['published-complete', [], []]);
+});
+
+test('published with an extra or stale asset is a conflict and stays untouched', () => {
   const assets = [...good(), asset('sbom.json', 5, sha('d'))];
   const plan = planRelease({ release: { draft: false, assets }, expected });
-  assert.deepEqual([plan.action, plan.upload, plan.remove], ['published-complete', [], []]);
+  assert.equal(plan.action, 'published-mismatch');
+  assert.deepEqual(plan.problems, [{ name: 'sbom.json', kind: 'unexpected' }]);
+  assert.deepEqual([plan.upload, plan.remove], [[], []]);
 });
 
 test('published mismatch reports every problem and changes nothing', () => {
@@ -67,4 +81,23 @@ test('digest mismatch is detected', () => {
 test('malformed expected assets are rejected', () => {
   assert.throws(() => planRelease({ release: null, expected: [{ name: 'x', size: 1, sha256: 'nope' }] }), TypeError);
   assert.throws(() => planRelease({ release: null, expected: [expected[0], expected[0]] }), TypeError);
+});
+
+test('an empty expected list is rejected for every release state', () => {
+  assert.throws(() => planRelease({ release: null, expected: [] }), TypeError);
+  assert.throws(() => planRelease({ release: { draft: true, assets: [] }, expected: [] }), TypeError);
+  assert.throws(() => findAssetProblems([], []), TypeError);
+});
+
+test('unsafe names and zero-byte files are rejected', () => {
+  for (const name of ['', '../x.json', 'a/b.json', 'a\\b.json', 'x..json', 'bad\nname', '.hidden', 'a b.json']) {
+    assert.throws(() => planRelease({ release: null, expected: [{ name, size: 1, sha256: sha('a') }] }), TypeError, JSON.stringify(name));
+  }
+  assert.throws(() => planRelease({ release: null, expected: [{ name: 'a.json', size: 0, sha256: sha('a') }] }), TypeError);
+});
+
+test('a required asset that is not expected is rejected', () => {
+  const required = ['trivy-amd64.json', 'trivy-arm64.json'];
+  assert.doesNotThrow(() => planRelease({ release: null, expected, required }));
+  assert.throws(() => planRelease({ release: null, expected: [expected[0]], required }), /trivy-arm64\.json/);
 });

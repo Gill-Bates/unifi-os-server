@@ -10,7 +10,7 @@ class ReleaseConflictError extends Error {}
 const sha256Of = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const describe = (problems) => problems.map((p) => `${p.name} (${p.kind})`).join(', ');
 
-// Uses the digest the API reports; downloads and hashes only when it is missing.
+// Planning uses the digest the API reports; the final pre-publish check hashes real downloads.
 async function resolveAssets(client, assets, expected) {
   const sizes = new Map(expected.map((asset) => [asset.name, asset.size]));
   const resolved = [];
@@ -29,47 +29,49 @@ async function resolveAssets(client, assets, expected) {
 
 function selectRelease(releases, tagName) {
   const matches = releases.filter((release) => release.tag_name === tagName);
-  const published = matches.filter((release) => !release.draft);
-  const drafts = matches.filter((release) => release.draft);
-  if (published.length > 1) {
-    throw new ReleaseConflictError(`Several published releases exist for ${tagName}; resolve this manually.`);
+  if (matches.length > 1) {
+    throw new ReleaseConflictError(`${matches.length} releases (published or draft) exist for ${tagName}; clean up manually.`);
   }
-  if (published.length === 1) {
-    return published[0];
-  }
-  if (drafts.length > 1) {
-    throw new ReleaseConflictError(`Several draft releases exist for ${tagName}; remove the extra drafts manually.`);
-  }
-  return drafts[0] || null;
+  return matches[0] || null;
 }
 
 /**
- * Creates or resumes a draft, uploads and verifies the assets, then publishes.
- * A published release is never modified.
- * @param {object} input
- * @param {object} input.client `{listReleases, createDraft, publish, uploadAsset, deleteAsset, listAssets, downloadAsset}`
- * @param {string} input.tagName
- * @param {object} input.params Release fields: name, body, target_commitish, make_latest.
- * @param {Array<{name: string, data: Buffer}>} input.assets Expected assets.
- * @param {function(string): void} [input.log]
- * @returns {Promise<{outcome: 'published'|'published-complete', releaseId: number}>}
+ * Read-only step: finds the release of the tag and decides what may happen. Call it before any
+ * mutation (tag move, draft, upload).
+ * @param {object} input `{client, tagName, assets, requiredNames}`; `assets` are the expected
+ *   `{name, data: Buffer}`, `requiredNames` the asset names this release type must contain.
+ * @returns {Promise<object>} publication state for `executePublication`
  * @throws {ReleaseConflictError} when a published release does not hold the expected assets
  */
-async function publishRelease({ client, tagName, params, assets, log = () => {} }) {
+async function planPublication({ client, tagName, assets, requiredNames = [] }) {
   const expected = assets.map(({ name, data }) => ({ name, size: data.length, sha256: sha256Of(data) }));
   const existing = selectRelease(await client.listReleases(), tagName);
   const resolved = existing ? await resolveAssets(client, existing.assets || [], expected) : [];
-  const plan = planRelease({ release: existing && { draft: existing.draft, assets: resolved }, expected });
-
-  if (plan.action === 'published-complete') {
-    log(`Release ${tagName} is already published with all expected assets; nothing to do.`);
-    return { outcome: 'published-complete', releaseId: existing.id };
-  }
+  const plan = planRelease({
+    release: existing && { draft: existing.draft, assets: resolved },
+    expected,
+    required: requiredNames
+  });
   if (plan.action === 'published-mismatch') {
     throw new ReleaseConflictError(
       `Published release ${tagName} does not match the expected assets: ${describe(plan.problems)}. ` +
       'Nothing was changed; resolve this manually.'
     );
+  }
+  return { existing, plan, expected };
+}
+
+/**
+ * Creates or resumes the draft, uploads and verifies the assets, then publishes.
+ * @param {object} input `{client, tagName, params, assets, publication, log}`; `params` are the
+ *   release fields name, body, target_commitish, make_latest.
+ * @returns {Promise<{outcome: 'published'|'published-complete', releaseId: number}>}
+ */
+async function executePublication({ client, tagName, params, assets, publication, log = () => {} }) {
+  const { existing, plan, expected } = publication;
+  if (plan.action === 'published-complete') {
+    log(`Release ${tagName} is already published with all expected assets; nothing to do.`);
+    return { outcome: 'published-complete', releaseId: existing.id };
   }
 
   let release = existing;
@@ -79,7 +81,7 @@ async function publishRelease({ client, tagName, params, assets, log = () => {} 
     release = await client.createDraft({ ...draftParams, tag_name: tagName });
     log(`Created draft release ${release.id} for ${tagName}`);
   } else {
-    log(`Resuming draft release ${release.id} for ${tagName}: ${plan.upload.length} upload(s), ${plan.remove.length} replacement(s)`);
+    log(`Resuming draft release ${release.id} for ${tagName}: ${plan.upload.length} upload(s), ${plan.remove.length} removal(s)`);
     for (const asset of plan.remove) {
       await client.deleteAsset(asset.id);
     }
@@ -91,15 +93,32 @@ async function publishRelease({ client, tagName, params, assets, log = () => {} 
     log(`Uploaded ${name}`);
   }
 
-  const verified = await resolveAssets(client, await client.listAssets(release.id), expected);
-  const problems = findAssetProblems(expected, verified);
+  const listed = await client.listAssets(release.id);
+  const problems = findAssetProblems(expected, await resolveAssets(client, listed, expected));
   if (problems.length > 0) {
     throw new Error(`Draft release ${release.id} failed verification: ${describe(problems)}. The draft was left unpublished.`);
+  }
+  // The API digest is only advisory: the bytes a download returns decide.
+  const wantedByName = new Map(expected.map((asset) => [asset.name, asset.sha256]));
+  const corrupt = [];
+  for (const asset of listed) {
+    if (sha256Of(await client.downloadAsset(asset.id)) !== wantedByName.get(asset.name)) {
+      corrupt.push({ name: asset.name, kind: 'download-mismatch' });
+    }
+  }
+  if (corrupt.length > 0) {
+    throw new Error(`Draft release ${release.id} failed verification: ${describe(corrupt)}. The draft was left unpublished.`);
   }
 
   await client.publish(release.id, { ...params, tag_name: tagName });
   log(`Published release ${release.id} for ${tagName}`);
   return { outcome: 'published', releaseId: release.id };
+}
+
+/** Plans and executes in one call; a published release is never modified. */
+async function publishRelease({ client, tagName, params, assets, requiredNames, log }) {
+  const publication = await planPublication({ client, tagName, assets, requiredNames });
+  return executePublication({ client, tagName, params, assets, publication, log });
 }
 
 /** Adapts the Octokit instance of actions/github-script to the client interface. */
@@ -120,4 +139,4 @@ function createGithubClient(github, { owner, repo }) {
   };
 }
 
-module.exports = { publishRelease, createGithubClient, ReleaseConflictError };
+module.exports = { planPublication, executePublication, publishRelease, createGithubClient, ReleaseConflictError };

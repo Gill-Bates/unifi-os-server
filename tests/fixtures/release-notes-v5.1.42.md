@@ -23,10 +23,10 @@ Architecture-specific tags (`-amd64`, `-arm64`) are removed from Docker Hub afte
 
 | Architecture | Critical | High | Report |
 |--------------|----------|------|--------|
-| linux/amd64 | 7 | 20 | [trivy-findings-amd64](https://github.com/Gill-Bates/unifi-os-server/actions/runs/1#artifacts) (expires after 90 days) |
-| linux/arm64 | 7 | 20 | [trivy-findings-arm64](https://github.com/Gill-Bates/unifi-os-server/actions/runs/1#artifacts) (expires after 90 days) |
+| linux/amd64 | 7 | 20 | [trivy-amd64.json](https://github.com/Gill-Bates/unifi-os-server/releases/download/v5.1.42/trivy-amd64.json) |
+| linux/arm64 | 7 | 20 | [trivy-arm64.json](https://github.com/Gill-Bates/unifi-os-server/releases/download/v5.1.42/trivy-arm64.json) |
 
-Scanned with [Trivy](https://trivy.dev/) for HIGH and CRITICAL vulnerabilities; unfixed CVEs are ignored. Reports are GitHub Actions artifacts and are deleted after 90 days; the counts above stay. `Unknown` means the scan result was unusable, not that nothing was found.
+Scanned with [Trivy](https://trivy.dev/) for HIGH and CRITICAL vulnerabilities; unfixed CVEs are ignored. The reports are attached to this release as assets. `Unknown` means the scan result was unusable, not that nothing was found.
 
 ## Official UniFi Release Notes
 

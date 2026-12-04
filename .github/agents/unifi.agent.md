@@ -443,7 +443,10 @@ Its exit codes are part of the contract:
 0  all checks passed
 1  warnings and/or failures found
 2  a required binary is missing
+64 unknown command-line argument (no checks run; `--help`/`-h` print usage and exit 0)
 ```
+
+Required services (unifi-core, unifi, PostgreSQL, MongoDB, RabbitMQ, nginx) share one rule: active is OK, activating is a warning, inactive (enabled or disabled) and failed are failures, and a state that cannot be determined (timeout, tool error) is a NOT CHECKABLE warning. Optional services keep their lighter classification. Colour follows `NO_COLOR` (highest priority), then `FORCE_COLOR=1`, then a terminal without `TERM=dumb`.
 
 Build validation must run the tool against the freshly built image and fail on exit 2, on any other abnormal exit, and when the summary section is not reached.
 

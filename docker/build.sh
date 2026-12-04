@@ -1393,11 +1393,8 @@ validate_runtime_image() {
     #   * the tool exists and runs to completion (summary banner reached)
     #   * its preflight finds every tool it needs (exit != 2)
     #   * it terminates normally (exit 0 or 1, not a crash/timeout)
-    # We deliberately do NOT assert the failure/warning counts, the PostgreSQL
-    # major version, the database list or any specific path: those legitimately
-    # vary between releases and in a throwaway validation container without bind
-    # mounts. Pinning them would mean re-editing this check for every release,
-    # which is exactly what it exists to avoid.
+    # Release-specific details (PostgreSQL major, database list, paths, warning count) are not
+    # pinned. The failure count is checked below: any failure means the image is broken.
     log "Check 4/5: Diagnostics tool..."
     local diag_output=""
     local diag_rc=0

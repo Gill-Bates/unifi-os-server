@@ -7,14 +7,7 @@
 #     This tool is maintained by Gill-Bates:
 #     https://github.com/Gill-Bates/unifi-os-server
 #
-#  Usage:
-#     docker exec -it <container> diagnostics [-h|--help]
-#
-#  Exit codes:
-#     0   all checks passed
-#     1   one or more failures or warnings
-#     2   preflight failed (required tools missing in image)
-#     64  unknown command-line argument (no checks were run)
+#  Run with: docker exec -it <container> diagnostics   (see --help)
 # =============================================================================
 set -uo pipefail
 
@@ -55,8 +48,9 @@ Environment (invalid values fall back to the default and raise a warning):
   DIAGNOSTICS_JOURNAL_MAX_LINES                       cap for the error journal read
   DIAGNOSTICS_QUERY_TIMEOUT, DIAGNOSTICS_TIME_BUDGET  seconds per query / for the whole run
   DIAGNOSTICS_DATA_DIR                                directory checked for free space
-  DIAGNOSTICS_ROOT                                    path prefix for /proc, /sys, /data ...
-                                                      (test hook, empty in normal use)
+  DIAGNOSTICS_ROOT                                    test hook, empty in normal use: prefixes
+                                                      /proc, /sys, /data ... and also selects the
+                                                      ubnt-tools and psql binaries under the prefix
 USAGE
 }
 
@@ -157,9 +151,8 @@ log_line()    { DETAIL_LINES+=( "${#TABLE_ROWS[@]}|   │ ${1}" ); }
 # A check that could not be carried out is a warning, never a finding about the system.
 row_nc() { row_warn "$1" "NOT CHECKABLE — ${2}"; }
 
-# q <cmd...> — run a blocking query with a time limit. Sets Q_OUT, Q_RC, Q_NC
-# (1 = could not be checked: timeout, tool error or exhausted budget) and Q_REASON.
-# QT overrides the per-call limit, QERR keeps stderr in a file.
+# q <cmd...> — bounded query; sets Q_OUT, Q_RC, Q_REASON and Q_NC=1 when it could not run
+# (timeout, rc >= 125, exhausted budget). QT overrides the limit, QERR keeps stderr.
 q() {
     local t="${QT:-$QUERY_TIMEOUT}" left=$(( TIME_BUDGET - SECONDS ))
     [ "$left" -lt "$t" ] && t=$left
@@ -346,14 +339,19 @@ diagnose_resources() {
     # The cgroup limit reflects the container; the host total does not.
     cg_path="$(awk -F: '$1=="0"{print $3}' "${ROOT_PREFIX}/proc/self/cgroup" 2>/dev/null)"
     mem_max="$(cat "${ROOT_PREFIX}/sys/fs/cgroup${cg_path}/memory.max" 2>/dev/null || echo 'max')"
-    host_mem_mb="$(awk '/^MemTotal:/{print int($2/1024)}' "${ROOT_PREFIX}/proc/meminfo" 2>/dev/null || echo 0)"
+    host_mem_mb="$(awk '/^MemTotal:/{print int($2/1024)}' "${ROOT_PREFIX}/proc/meminfo" 2>/dev/null)"
+    mem_mb=""
     if [ "$mem_max" = "max" ]; then
-        mem_mb="$host_mem_mb"; mem_src="host total, no container limit set"
+        mem_src="host total, no container limit set"
+        case "$host_mem_mb" in ''|*[!0-9]*) ;; *) mem_mb="$host_mem_mb" ;; esac
     else
-        mem_mb=$(( mem_max / 1024 / 1024 )); mem_src="container limit"
+        mem_src="container limit"
+        case "$mem_max" in ''|*[!0-9]*) ;; *) mem_mb=$(( mem_max / 1024 / 1024 )) ;; esac
     fi
 
-    if   [ "$mem_mb" -lt "$SPEC_RAM_MB" ]; then
+    if   [ -z "$mem_mb" ]; then
+        row_nc "RAM" "memory size unknown (memory.max='${mem_max}', MemTotal='${host_mem_mb}')"
+    elif [ "$mem_mb" -lt "$SPEC_RAM_MB" ]; then
         row_fail "RAM" "${mem_mb} MB (${mem_src}) — below official minimum of ${SPEC_RAM_MB} MB"
         hint_line "Increase the container memory limit or add more host RAM."
     elif [ "$mem_mb" -lt "$WARN_RAM_MB" ]; then
@@ -688,8 +686,8 @@ diagnose_configuration() {
         QT="$LONG_TIMEOUT" q "$ubnt_tools" id
         console_model=""
         [ "$Q_NC" -eq 1 ] || console_model="$(awk -F= '$1=="board.shortname"{print $2; exit}' <<< "$Q_OUT")"
-        if [ "$Q_NC" -eq 1 ]; then
-            row_nc "Console model" "ubnt-tools id ${Q_REASON}"
+        if [ "$Q_NC" -eq 1 ] || [ "$Q_RC" -ne 0 ]; then
+            row_nc "Console model" "ubnt-tools id failed (${Q_REASON})"
         elif [ -n "$console_model" ]; then
             row_ok "Console model" "$console_model"
         else

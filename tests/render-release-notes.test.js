@@ -214,12 +214,16 @@ test('line-start constructs split across inline elements or line breaks stay esc
     '<p>a<br>+<span></span> x</p>',
     '<p>a<br>=<span></span>=</p>',
     '<p>a<br>-<span></span>-<span></span>-</p>',
+    '<p>1<i></i>2<i></i>. x</p>',
+    '<p>1<i></i>.<i></i> x</p>',
     '<p><https://e></p>',
     '<p><a@b.c> <https://e> <p x></p>'
   ]) {
     const md = htmlToMarkdown(html);
     assert.equal(unescapedMarkdown(md), false, `${html} -> ${md}`);
   }
+  assert.equal(htmlToMarkdown('<p>1<i></i>2<i></i>. x</p>'), '12\\. x');
+  assert.equal(htmlToMarkdown('<p>1<i></i>.<i></i> x</p>'), '1\\. x');
   assert.equal(htmlToMarkdown('<ul><li>a<br>1<span>.</span> b</li></ul>'), '- a\n1\\. b');
   assert.equal(htmlToMarkdown('<ol><li>1<span></span>) b</li></ol>'), '1. 1\\) b');
   assert.equal(htmlToMarkdown('<p><https://e></p>'), '\\<https://e\\>');
@@ -229,7 +233,39 @@ test('mentions and issue references are neutralized with a zero-width space, als
   const zw = '\u200b';
   assert.equal(htmlToMarkdown('<p>ping @bob, see #12 and a@b.c</p>'), `ping @${zw}bob, see #${zw}12 and a@b.c`);
   assert.equal(htmlToMarkdown('<p>@<span></span>bob #<span></span>7</p>'), `@${zw}bob #${zw}7`);
+  assert.equal(htmlToMarkdown('<p>a<span></span>@b.c</p>'), 'a@b.c');
+  assert.equal(htmlToMarkdown('<p>see GH-12 and gh-<i></i>3 xGH-4</p>'), `see GH-${zw}12 and gh-${zw}3 xGH-4`);
   assert.equal(htmlToMarkdown('<p><code>@bob #12</code></p>'), '`@bob #12`');
+});
+
+test('scan rows link a durable release asset only for a valid GitHub HTTPS reportUrl', () => {
+  const asset = 'https://github.com/o/r/releases/download/v5.1.42/trivy-amd64.json';
+  const row = (reportUrl, arch = 'amd64') => {
+    const data = baseData();
+    data.trivy[arch] = { status: 'ok', critical: '0', high: '0', reportUrl };
+    return renderReleaseNotes(data).split('\n').find((line) => line.startsWith(`| linux/${arch} | 0 `));
+  };
+  assert.equal(row(asset), `| linux/amd64 | 0 | 0 | [trivy-amd64.json](${asset}) |`);
+  assert.match(row(undefined), /\[trivy-findings-amd64\]\(.*#artifacts\) \(expires after 90 days\)/);
+  for (const bad of ['http://github.com/o/r/a.json', 'https://evil.example/a.json', 'https://github.com.evil.example/a', 42]) {
+    assert.match(row(bad), /\[trivy-findings-amd64\].*expires after 90 days/, String(bad));
+  }
+  const data = baseData();
+  data.trivy.amd64 = { status: 'invalid', reportUrl: asset };
+  assert.doesNotMatch(renderReleaseNotes(data), /trivy-amd64\.json/);
+});
+
+test('scan footnote matches where the reports live', () => {
+  const asset = (arch) => `https://github.com/o/r/releases/download/v5.1.42/trivy-${arch}.json`;
+  const render = (trivy) => renderReleaseNotes({ ...baseData(), trivy });
+  const ok = (arch, reportUrl) => ({ status: 'ok', critical: '0', high: '0', reportUrl });
+  const bothAssets = render({ amd64: ok('amd64', asset('amd64')), arm64: ok('arm64', asset('arm64')) });
+  assert.match(bothAssets, /attached to this release as assets/);
+  assert.doesNotMatch(bothAssets, /90 days/);
+  const mixed = render({ amd64: ok('amd64', asset('amd64')), arm64: ok('arm64') });
+  assert.match(mixed, /Reports without a release asset are GitHub Actions artifacts/);
+  const none = render({ amd64: { status: 'invalid' }, arm64: { status: 'invalid' } });
+  assert.doesNotMatch(none, /90 days|attached to this release/);
 });
 
 test('unknown, unclosed and mismatched markup degrades to readable text', () => {

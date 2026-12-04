@@ -866,8 +866,8 @@ jobs:
             const promoteLatest = process.env.PROMOTE_LATEST === 'true';
             const { renderReleaseNotes, defaultNotesUrl } = require('./.github/scripts/render-release-notes.js');
             const fs = require('node:fs');
-            const { prepareTrivyReport } = require('./.github/scripts/trivy-report.js');
-            const { publishRelease, createGithubClient } = require('./.github/scripts/release-publish.js');
+            const { selectTrivyReports } = require('./.github/scripts/trivy-report.js');
+            const { planPublication, executePublication, createGithubClient } = require('./.github/scripts/release-publish.js');
             const trivy = Object.fromEntries(['amd64', 'arm64'].map((arch) => {
               const prefix = `TRIVY_${arch.toUpperCase()}_`;
               return [arch, {
@@ -1014,33 +1014,23 @@ jobs:
             }
 
             // Only a validated, sanitized report becomes a durable asset; anything else stays "unknown" in the notes.
-            const reportAssets = [];
-            for (const arch of ['amd64', 'arm64']) {
-              const result = trivy[arch];
-              if (result.status !== 'ok') {
-                continue;
-              }
-              const file = `trivy-reports/trivy-findings-${arch}/trivy-${arch}.json`;
-              const prepared = prepareTrivyReport({
-                raw: fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '',
-                arch,
+            const selection = selectTrivyReports({
+              summary: trivy,
+              readReport: (arch) => {
+                const file = `trivy-reports/trivy-findings-${arch}/trivy-${arch}.json`;
+                return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+              },
+              imageFor: (arch) => ({
                 imageRef: `${imageName}:${version}-${arch}`,
                 imageId: process.env[`IMAGE_ID_${arch.toUpperCase()}`],
                 imageDigest: process.env[`IMAGE_DIGEST_${arch.toUpperCase()}`]
-              });
-              if (prepared.ok && (String(prepared.critical) !== result.critical || String(prepared.high) !== result.high)) {
-                Object.assign(prepared, { ok: false, kind: 'invalid', reason: 'finding counts differ from the Trivy summary step' });
-              }
-              if (!prepared.ok) {
-                core.warning(`Trivy report (${arch}) is not published as a release asset (${prepared.kind}): ${prepared.reason}`);
-                result.status = 'invalid';
-                continue;
-              }
-              reportAssets.push({ name: `trivy-${arch}.json`, data: Buffer.from(prepared.content) });
-              result.reportUrl = `https://github.com/${context.repo.owner}/${context.repo.repo}/releases/download/${tagName}/trivy-${arch}.json`;
-            }
+              }),
+              urlFor: (arch) => `https://github.com/${context.repo.owner}/${context.repo.repo}/releases/download/${tagName}/trivy-${arch}.json`
+            });
+            selection.warnings.forEach((message) => core.warning(message));
+            const reportAssets = selection.assets;
 
-            const body = renderReleaseNotes({ version, imageName, runUrl, promoteLatest, trivy, notes });
+            const body = renderReleaseNotes({ version, imageName, runUrl, promoteLatest, trivy: selection.trivy, notes });
 
             // Release tags are never moved automatically; FORCE_RETAG is the explicit admin path.
             async function resolveTagCommit(ref) {
@@ -1097,15 +1087,21 @@ jobs:
               return true;
             }
 
+            // Read-only conflict detection first: a conflict must abort before the tag or release is touched.
+            const client = createGithubClient(github, context.repo);
+            let publication;
             try {
-              await checkExistingTag();
-            } catch (error) {
-              rethrowWithReleasePermissionHint(error);
-            }
-
-            try {
-              await publishRelease({
-                client: createGithubClient(github, context.repo),
+              publication = await planPublication({
+                client,
+                tagName,
+                assets: reportAssets,
+                requiredNames: Object.keys(trivy).map((arch) => `trivy-${arch}.json`)
+              });
+              if (publication.plan.action !== 'published-complete') {
+                await checkExistingTag();
+              }
+              await executePublication({
+                client,
                 tagName,
                 params: {
                   target_commitish: sha,
@@ -1114,6 +1110,7 @@ jobs:
                   make_latest: promoteLatest ? 'true' : 'false'
                 },
                 assets: reportAssets,
+                publication,
                 log: (message) => console.log(message)
               });
             } catch (error) {

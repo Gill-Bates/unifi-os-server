@@ -7,12 +7,14 @@
     "amd64": {
       "status": "ok",
       "critical": "7",
-      "high": "20"
+      "high": "20",
+      "reportUrl": "https://github.com/Gill-Bates/unifi-os-server/releases/download/v5.1.42/trivy-amd64.json"
     },
     "arm64": {
       "status": "ok",
       "critical": "7",
-      "high": "20"
+      "high": "20",
+      "reportUrl": "https://github.com/Gill-Bates/unifi-os-server/releases/download/v5.1.42/trivy-arm64.json"
     }
   },
   "notes": {

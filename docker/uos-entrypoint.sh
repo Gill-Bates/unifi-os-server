@@ -252,12 +252,7 @@ done
 # then let systemd handle the services normally.
 # -----------------------------------------------------------------------------
 
-# Stop the temporary preseed PostgreSQL instance cleanly.
-# Defined at module scope — Bash has no local functions, and a nested definition
-# would leak into the global namespace AND reference preseed_postgres's locals
-# via dynamic scoping, which breaks under set -u outside that call frame.
-# Paths are passed explicitly as parameters instead.
-_stop_# Resolve the single installed PostgreSQL major from the binaries, so the paths follow
+# Resolve the single installed PostgreSQL major from the binaries, so the paths follow
 # the extracted image. Never touches data; refuses a cluster of another major.
 detect_pg_major() {
     local -a majors=()
@@ -290,7 +285,12 @@ fi
 PG_DATA="/var/lib/postgresql/${PG_MAJOR}/main"
 PG_BIN="/usr/lib/postgresql/${PG_MAJOR}/bin"
 
-preseed_postgres() {
+# Stop the temporary preseed PostgreSQL instance cleanly.
+# Defined at module scope — Bash has no local functions, and a nested definition
+# would leak into the global namespace AND reference preseed_postgres's locals
+# via dynamic scoping, which breaks under set -u outside that call frame.
+# Paths are passed explicitly as parameters instead.
+_stop_preseed_postgres() {
     local pg_data="$1" pg_bin="$2" pg_log="$3"
 
     if [ ! -f "$pg_data/postmaster.pid" ]; then
