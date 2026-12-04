@@ -13,6 +13,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 # Install podman, skopeo and dependencies for the installer
 # skopeo is required for reliable OCI-to-Docker format conversion
 RUN apt-get update \
+	&& apt-get upgrade -y \
 	&& apt-get install -y --no-install-recommends \
 		bash \
 		ca-certificates \

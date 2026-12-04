@@ -18,6 +18,13 @@ services:
     cap_add:
       - NET_RAW
       - NET_ADMIN
+    security_opt:
+      - no-new-privileges:true
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "5"
     tmpfs:
       - /run:exec
       - /run/lock
