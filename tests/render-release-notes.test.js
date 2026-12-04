@@ -170,11 +170,13 @@ test('a literal exclamation mark never turns a link into an image', () => {
   assert.equal(htmlToMarkdown('<p>!<a href="https://a">x</a></p>'), '\\![x](https://a/)');
 });
 
-// Reports raw Markdown constructs outside code spans; an odd number of backslashes escapes the next character.
+// Reports raw Markdown or HTML outside code spans; an odd number of backslashes escapes the next character.
+// Line-start list markers count as active, so use it only on output without generated list items.
 function unescapedMarkdown(markdown) {
   const outside = markdown.replace(/(?<!\\)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g, '');
-  const unescaped = /(?:^|[^\\])(?:\\\\)*(?:!\[|\]\(|<[a-z]+:|<[a-z]+>)|^ {0,3}\[[^\]]*\]:/m;
-  return unescaped.test(outside);
+  const inline = /(?:^|[^\\])(?:\\\\)*(?:!\[|\]\(|<[a-z][^>]*>|<[a-z]+:)|^ {0,3}\[[^\]]*\]:/m;
+  const lineStart = /^ {0,3}(?:(?:[-+*>]|\d+[.)]|#{1,6})(?:\s|$)|(?:=+|-+)\s*$)/m;
+  return inline.test(outside) || lineStart.test(outside);
 }
 
 test('unclosed or nested inline markup never lets raw Markdown through', () => {
@@ -189,13 +191,45 @@ test('unclosed or nested inline markup never lets raw Markdown through', () => {
     `<ul><li><code>${evil}</li></ul>`,
     `<p>\\${evil}</p>`
   ]) {
+    // The renderer's own bullet is the only line-start construct allowed here.
     const md = htmlToMarkdown(html);
-    assert.equal(unescapedMarkdown(md), false, `${html} -> ${md}`);
+    assert.equal(unescapedMarkdown(html.includes('<li>') ? md.replace(/^- /, '') : md), false, `${html} -> ${md}`);
   }
   assert.equal(unescapedMarkdown('\\\\![x'), true, 'even backslashes do not escape');
   assert.equal(unescapedMarkdown('\\![x'), false);
+  for (const raw of ['1. x', 'a\n2) x', '- x', '+ x', '# h', 'a\n---', 'a\n===', '<a href="u">x', '> q']) {
+    assert.equal(unescapedMarkdown(raw), true, raw);
+  }
   assert.equal(htmlToMarkdown('<p><code>![x](u)</p>'), '`![x](u)`');
   assert.equal(htmlToMarkdown('<p><a href="https://a">![x](u)</p>'), '[!\\[x\\](u)](https://a/)');
+});
+
+test('line-start constructs split across inline elements or line breaks stay escaped', () => {
+  for (const html of [
+    '<p>1<span></span>. x</p>',
+    '<p>a<br>1<span>.</span> x</p>',
+    '<p>12<i></i>) x</p>',
+    '<p>a<br>#<span></span> x</p>',
+    '<p>a<br>-<span></span> x</p>',
+    '<p>a<br>+<span></span> x</p>',
+    '<p>a<br>=<span></span>=</p>',
+    '<p>a<br>-<span></span>-<span></span>-</p>',
+    '<p><https://e></p>',
+    '<p><a@b.c> <https://e> <p x></p>'
+  ]) {
+    const md = htmlToMarkdown(html);
+    assert.equal(unescapedMarkdown(md), false, `${html} -> ${md}`);
+  }
+  assert.equal(htmlToMarkdown('<ul><li>a<br>1<span>.</span> b</li></ul>'), '- a\n1\\. b');
+  assert.equal(htmlToMarkdown('<ol><li>1<span></span>) b</li></ol>'), '1. 1\\) b');
+  assert.equal(htmlToMarkdown('<p><https://e></p>'), '\\<https://e\\>');
+});
+
+test('mentions and issue references are neutralized with a zero-width space, also across chunks', () => {
+  const zw = '\u200b';
+  assert.equal(htmlToMarkdown('<p>ping @bob, see #12 and a@b.c</p>'), `ping @${zw}bob, see #${zw}12 and a@b.c`);
+  assert.equal(htmlToMarkdown('<p>@<span></span>bob #<span></span>7</p>'), `@${zw}bob #${zw}7`);
+  assert.equal(htmlToMarkdown('<p><code>@bob #12</code></p>'), '`@bob #12`');
 });
 
 test('unknown, unclosed and mismatched markup degrades to readable text', () => {

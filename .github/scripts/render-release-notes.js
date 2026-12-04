@@ -43,7 +43,8 @@ function decodeEntities(text) {
 function escapeMarkdown(text) {
   return String(text)
     .replace(/[\\`*_[\]<>|~]/g, '\\$&')
-    .replace(/&(?=#?[0-9a-z]+;)/gi, '\\&');
+    .replace(/&(?=#?[0-9a-z]+;)/gi, '\\&')
+    .replace(/(?<![A-Za-z0-9_])@(?=[A-Za-z0-9_])|#(?=[0-9])/g, '$&\u200b');
 }
 
 // Returns a normalized http(s) URL that is safe inside a Markdown link destination, or null.
@@ -87,7 +88,7 @@ function attributeValue(attributes, name) {
 
 // Converts the small HTML subset Ubiquiti publishes into GFM; unknown markup degrades to plain text.
 function htmlToMarkdown(html) {
-  const tokenPattern = /<!--[\s\S]*?-->|<(\/?)([a-zA-Z][a-zA-Z0-9]*)((?:"[^"]*"|'[^']*'|[^>"'])*)>/g;
+  const tokenPattern = /<!--[\s\S]*?-->|<(\/?)([a-zA-Z][a-zA-Z0-9-]*)(?=[\s/>])((?:"[^"]*"|'[^']*'|[^>"'])*)>/g;
   const source = String(html ?? '').replace(/\u0000/g, '');
   const frames = [];
   const lists = [];
@@ -129,7 +130,10 @@ function htmlToMarkdown(html) {
     const collapsed = decodeEntities(raw).replace(/[\s\u00a0]+/g, ' ');
     const codeFrame = frames.find((frame) => frame.code);
     if (codeFrame) codeFrame.raw += collapsed;
-    const text = escapeMarkdown(collapsed);
+    let text = escapeMarkdown(collapsed);
+    // Mentions, issue references and ordered-list markers can be split across text chunks.
+    if (/(?<![A-Za-z0-9_])@$/.test(out) ? /^\w/.test(text) : /#$/.test(out) && /^[0-9]/.test(text)) text = `\u200b${text}`;
+    if (/(?:^|\n) *(?:(?:-|\d+\.) )?\d+$/.test(out)) text = text.replace(/^[.)](?=\s|$)/, '\\$&');
     out += /(?:^|\n) *(?:(?:-|\d+\.) )?$/.test(out)
       ? text.trimStart().replace(/^(#{1,6}(?=\s|$)|[+-](?=\s|$)|\d+[.)](?=\s|$)|[-=]+(?=\s*$))/, '\\$1')
       : text;

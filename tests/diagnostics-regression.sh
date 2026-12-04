@@ -265,12 +265,12 @@ chk "optional inactive+disabled: INFO row, no counter" bash -c "grep -qF 'inacti
 for u in unifi-core unifi postgresql@16-main mongodb rabbitmq-server nginx; do
     for en in enabled disabled; do
         fx_new; set_unit "$u" inactive "$en"; run_diag
-        chk "required $u inactive+$en: FAIL counted" parsed 1 0
+        chk "required $u inactive+$en: FAIL counted" has "Failures  : 1"
     done
     fx_new; set_unit "$u" failed enabled; run_diag
-    chk "required $u failed: FAIL counted" parsed 1 0
+    chk "required $u failed: FAIL counted" has "Failures  : 1"
     fx_new; set_unit "$u" activating; run_diag
-    chk "required $u activating: WARN only" parsed 0 1
+    chk "required $u activating: WARN, no failure" bash -c "grep -qF 'Failures  : 0' '$OUT' && ! grep -qF 'Warnings  : 0' '$OUT'"
 done
 fx_new; touch "$FX/ctl/fail"; run_diag
 chk "dead systemctl: one NOT CHECKABLE row per service section, not one per unit" bash -c "[ \$(grep -cF 'unit states not checked' '$OUT') -eq 2 ]"

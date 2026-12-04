@@ -88,6 +88,7 @@ jobs:
       trivy_critical: ${{ steps.trivy_summary.outputs.critical }}
       trivy_high: ${{ steps.trivy_summary.outputs.high }}
       image_digest: ${{ steps.push.outputs.digest }}
+      image_id: ${{ steps.image_id.outputs.id }}
     permissions:
       contents: read
 
@@ -159,6 +160,18 @@ jobs:
           path: /tmp/uos-build-*/failure-*
           retention-days: 90
           if-no-files-found: ignore
+
+      - name: Record image ID (amd64)
+        id: image_id
+        env:
+          IMAGE_REF: ${{ env.IMAGE_NAME }}:${{ steps.build.outputs.version }}-amd64
+        run: |
+          # Metadata only: the release job maps the Trivy report to this exact image. A failure must not block the build.
+          if IMAGE_ID="$(docker image inspect --format '{{.Id}}' "$IMAGE_REF")"; then
+            echo "id=${IMAGE_ID}" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning title=Image ID unavailable (amd64)::the Trivy report cannot be published as a release asset"
+          fi
 
       - name: Trivy vulnerability scan (amd64)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
@@ -338,6 +351,7 @@ jobs:
       trivy_critical: ${{ steps.trivy_summary.outputs.critical }}
       trivy_high: ${{ steps.trivy_summary.outputs.high }}
       image_digest: ${{ steps.push.outputs.digest }}
+      image_id: ${{ steps.image_id.outputs.id }}
     permissions:
       contents: read
 
@@ -409,6 +423,18 @@ jobs:
           path: /tmp/uos-build-*/failure-*
           retention-days: 90
           if-no-files-found: ignore
+
+      - name: Record image ID (arm64)
+        id: image_id
+        env:
+          IMAGE_REF: ${{ env.IMAGE_NAME }}:${{ steps.build.outputs.version }}-arm64
+        run: |
+          # Metadata only: the release job maps the Trivy report to this exact image. A failure must not block the build.
+          if IMAGE_ID="$(docker image inspect --format '{{.Id}}' "$IMAGE_REF")"; then
+            echo "id=${IMAGE_ID}" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning title=Image ID unavailable (arm64)::the Trivy report cannot be published as a release asset"
+          fi
 
       - name: Trivy vulnerability scan (arm64)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
@@ -804,7 +830,14 @@ jobs:
           sparse-checkout: .github/scripts
           persist-credentials: false
 
-      - name: Create or update GitHub Release
+      # A missing artifact leaves the pattern empty instead of failing: reports are optional release assets.
+      - name: Download Trivy reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: trivy-findings-*
+          path: trivy-reports
+
+      - name: Publish GitHub Release (draft first)
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           VERSION: ${{ needs.build-amd64.outputs.version }}
@@ -815,6 +848,10 @@ jobs:
           TRIVY_ARM64_STATUS: ${{ needs.build-arm64.outputs.trivy_status }}
           TRIVY_ARM64_CRITICAL: ${{ needs.build-arm64.outputs.trivy_critical }}
           TRIVY_ARM64_HIGH: ${{ needs.build-arm64.outputs.trivy_high }}
+          IMAGE_ID_AMD64: ${{ needs.build-amd64.outputs.image_id }}
+          IMAGE_ID_ARM64: ${{ needs.build-arm64.outputs.image_id }}
+          IMAGE_DIGEST_AMD64: ${{ needs.build-amd64.outputs.image_digest }}
+          IMAGE_DIGEST_ARM64: ${{ needs.build-arm64.outputs.image_digest }}
           FORCE_RETAG: ${{ github.event.inputs.force_retag }}
         with:
           # Prefer a dedicated PAT/fine-grained token when available. Creating
@@ -828,6 +865,9 @@ jobs:
             const sha = context.sha;
             const promoteLatest = process.env.PROMOTE_LATEST === 'true';
             const { renderReleaseNotes, defaultNotesUrl } = require('./.github/scripts/render-release-notes.js');
+            const fs = require('node:fs');
+            const { prepareTrivyReport } = require('./.github/scripts/trivy-report.js');
+            const { publishRelease, createGithubClient } = require('./.github/scripts/release-publish.js');
             const trivy = Object.fromEntries(['amd64', 'arm64'].map((arch) => {
               const prefix = `TRIVY_${arch.toUpperCase()}_`;
               return [arch, {
@@ -973,6 +1013,33 @@ jobs:
               console.warn(`Release notes fetch failed for ${version}: ${e.message}`);
             }
 
+            // Only a validated, sanitized report becomes a durable asset; anything else stays "unknown" in the notes.
+            const reportAssets = [];
+            for (const arch of ['amd64', 'arm64']) {
+              const result = trivy[arch];
+              if (result.status !== 'ok') {
+                continue;
+              }
+              const file = `trivy-reports/trivy-findings-${arch}/trivy-${arch}.json`;
+              const prepared = prepareTrivyReport({
+                raw: fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '',
+                arch,
+                imageRef: `${imageName}:${version}-${arch}`,
+                imageId: process.env[`IMAGE_ID_${arch.toUpperCase()}`],
+                imageDigest: process.env[`IMAGE_DIGEST_${arch.toUpperCase()}`]
+              });
+              if (prepared.ok && (String(prepared.critical) !== result.critical || String(prepared.high) !== result.high)) {
+                Object.assign(prepared, { ok: false, kind: 'invalid', reason: 'finding counts differ from the Trivy summary step' });
+              }
+              if (!prepared.ok) {
+                core.warning(`Trivy report (${arch}) is not published as a release asset (${prepared.kind}): ${prepared.reason}`);
+                result.status = 'invalid';
+                continue;
+              }
+              reportAssets.push({ name: `trivy-${arch}.json`, data: Buffer.from(prepared.content) });
+              result.reportUrl = `https://github.com/${context.repo.owner}/${context.repo.repo}/releases/download/${tagName}/trivy-${arch}.json`;
+            }
+
             const body = renderReleaseNotes({ version, imageName, runUrl, promoteLatest, trivy, notes });
 
             // Release tags are never moved automatically; FORCE_RETAG is the explicit admin path.
@@ -1036,110 +1103,19 @@ jobs:
               rethrowWithReleasePermissionHint(error);
             }
 
-            async function findMatchingReleases() {
-              const releases = await github.paginate(github.rest.repos.listReleases, {
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                per_page: 100
-              });
-
-              return releases
-                .filter((release) => release && (release.tag_name === tagName || release.name === releaseName))
-                .sort((left, right) => new Date(left.created_at) - new Date(right.created_at));
-            }
-
-            function pickCanonicalRelease(releases) {
-              if (!Array.isArray(releases) || releases.length === 0) {
-                return null;
-              }
-
-              return (
-                releases.find((release) => release.tag_name === tagName && !release.draft) ||
-                releases.find((release) => release.tag_name === tagName) ||
-                releases.find((release) => release.name === releaseName && !release.draft) ||
-                releases[0]
-              );
-            }
-
-            async function deleteDuplicateReleases(primaryRelease, releases) {
-              for (const release of releases) {
-                if (!release || release.id === primaryRelease.id) {
-                  continue;
-                }
-                await github.rest.repos.deleteRelease({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  release_id: release.id
-                });
-                console.log(`Deleted duplicate release ${release.id} (${release.tag_name || 'no-tag'})`);
-              }
-            }
-
-            async function upsertRelease() {
-              const matchingReleases = await findMatchingReleases();
-              const existingRelease = pickCanonicalRelease(matchingReleases);
-
-              if (existingRelease) {
-                await github.rest.repos.updateRelease({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  release_id: existingRelease.id,
-                  tag_name: tagName,
-                  target_commitish: sha,
-                  name: releaseName,
-                  body: body,
-                  draft: false,
-                  prerelease: false,
-                  make_latest: promoteLatest ? 'true' : 'false'
-                });
-                console.log(`Updated release ${existingRelease.id} for ${tagName}`);
-                await deleteDuplicateReleases(existingRelease, matchingReleases);
-                return;
-              }
-
-              try {
-                const { data: createdRelease } = await github.rest.repos.createRelease({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  tag_name: tagName,
-                  target_commitish: sha,
-                  name: releaseName,
-                  body: body,
-                  draft: false,
-                  prerelease: false,
-                  make_latest: promoteLatest ? 'true' : 'false'
-                });
-                console.log(`Created release ${createdRelease.id} for ${tagName}`);
-              } catch (e) {
-                if (e.status !== 422) {
-                  throw e;
-                }
-
-                const retryMatches = await findMatchingReleases();
-                const retryRelease = pickCanonicalRelease(retryMatches);
-                if (!retryRelease) {
-                  throw e;
-                }
-
-                await github.rest.repos.updateRelease({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  release_id: retryRelease.id,
-                  tag_name: tagName,
-                  target_commitish: sha,
-                  name: releaseName,
-                  body: body,
-                  draft: false,
-                  prerelease: false,
-                  make_latest: promoteLatest ? 'true' : 'false'
-                });
-                console.log(`Updated release ${retryRelease.id} for ${tagName} after 422 retry`);
-                await deleteDuplicateReleases(retryRelease, retryMatches);
-              }
-            }
-
             try {
-              await upsertRelease();
+              await publishRelease({
+                client: createGithubClient(github, context.repo),
+                tagName,
+                params: {
+                  target_commitish: sha,
+                  name: releaseName,
+                  body,
+                  make_latest: promoteLatest ? 'true' : 'false'
+                },
+                assets: reportAssets,
+                log: (message) => console.log(message)
+              });
             } catch (error) {
               rethrowWithReleasePermissionHint(error);
             }
