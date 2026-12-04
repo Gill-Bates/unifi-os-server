@@ -36,15 +36,22 @@ fi
 #   Disk  : 10 GB free at install time (spec) / 2 GB runtime floor (fail)
 # ---------------------------------------------------------------------------
 SPEC_RAM_MB=2048
-WARN_RAM_MB="${DIAGNOSTICS_WARN_RAM_MB:-3072}"
 SPEC_DISK_MB=10240
-CRIT_DISK_MB="${DIAGNOSTICS_CRIT_DISK_MB:-2048}"
 
-# Upper bound on journal lines pulled into memory. A crash-looping unit can fill
-# the journal faster than this tool can summarise it, and the whole block is held
-# in a shell variable — unbounded, that gets the diagnostics OOM-killed exactly
-# when it is needed. Only the newest 50 are ever displayed anyway.
-JOURNAL_MAX_LINES="${DIAGNOSTICS_JOURNAL_MAX_LINES:-5000}"
+# Numeric overrides are validated; an invalid value falls back to the default and is
+# reported as a warning row (ENV_NOTES) instead of aborting or breaking arithmetic later.
+ENV_NOTES=()
+num_env() {   # num_env <var> <default> <min> <max>: reads DIAGNOSTICS_<var>
+    local name="DIAGNOSTICS_$1" def="$2" min="$3" max="$4" raw
+    raw="${!name:-}"
+    if [ -z "$raw" ]; then printf -v "$1" '%d' "$def"; return 0; fi
+    if [[ "$raw" =~ ^[0-9]{1,9}$ ]] && [ $((10#$raw)) -ge "$min" ] && [ $((10#$raw)) -le "$max" ]; then
+        printf -v "$1" '%d' $((10#$raw))
+    else
+        printf -v "$1" '%d' "$def"
+        ENV_NOTES+=("${name}|invalid value '$(printf '%.40s' "$raw" | strip_ctl)' (expected an integer from ${min} to ${max}) — using default ${def}")
+    fi
+}
 
 # A unit with at least this many restarts is reported as unstable.
 RESTART_WARN_N=5
@@ -74,6 +81,19 @@ if [ ${#MISSING_TOOLS[@]} -gt 0 ]; then
     printf '   https://github.com/Gill-Bates/unifi-os-server/issues\n'
     exit 2
 fi
+
+num_env WARN_RAM_MB 3072 1 4194304
+num_env CRIT_DISK_MB 2048 1 4194304
+# Upper bound on journal lines pulled into memory. A crash-looping unit can fill
+# the journal faster than this tool can summarise it, and the whole block is held
+# in a shell variable — unbounded, that gets the diagnostics OOM-killed exactly
+# when it is needed. Only the newest 50 are ever displayed anyway.
+num_env JOURNAL_MAX_LINES 5000 1 1000000
+# Bounds every blocking query; the budget keeps the whole run under the 120 s outer
+# timeout of build.sh (budget + one kill grace + rendering).
+num_env QUERY_TIMEOUT 5 1 60
+num_env TIME_BUDGET 90 1 110
+LONG_TIMEOUT=$(( QUERY_TIMEOUT * 3 ))
 
 # ---------------------------------------------------------------------------
 # State counters & result buffer

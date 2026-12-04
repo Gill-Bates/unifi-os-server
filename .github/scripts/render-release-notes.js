@@ -60,6 +60,10 @@ function safeUrl(value) {
   return url.href.replace(/[()<>\s]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`);
 }
 
+function defaultNotesUrl(version) {
+  return `https://community.ui.com/releases/r/uosserver/${version}`;
+}
+
 // Accepts only HTTPS URLs on Ubiquiti hosts; used for the link labelled as the official source.
 function officialUrl(value) {
   const href = safeUrl(value);
@@ -157,7 +161,12 @@ function htmlToMarkdown(html) {
     };
     // Formatting is applied per line so a line break inside it keeps the link or emphasis.
     const formatted = frame.code ? wrapLine(inner.replace(/\s*\n\s*/g, ' '), 0) : inner.split('\n').map(wrapLine).join('\n');
-    out = out.slice(0, frame.start) + formatted;
+    // A literal "!" right before a generated link would turn it into an image.
+    const escapeBang = frame.url && formatted.startsWith('[') && out[frame.start - 1] === '!';
+    out = out.slice(0, frame.start - (escapeBang ? 1 : 0)) + (escapeBang ? '\\!' : '') + formatted;
+    if (escapeBang) {
+      frames.forEach((open) => { if (open.start >= frame.start) open.start += 1; });
+    }
   }
 
   function popFrame(tag) {
@@ -302,7 +311,7 @@ function renderReleaseNotes(data) {
     throw new Error('renderReleaseNotes: invalid run URL');
   }
   const notes = data.notes || {};
-  const notesUrl = officialUrl(notes.url) || `https://community.ui.com/releases/r/uosserver/${version}`;
+  const notesUrl = officialUrl(notes.url) || defaultNotesUrl(version);
   const sections = NOTE_SECTIONS.flatMap(([title, key]) => renderSection(title, notes.release && notes.release[key]));
   const pull = (tag) => `docker pull ${imageName}:${tag}`;
 
@@ -349,5 +358,5 @@ function renderReleaseNotes(data) {
   ].join('\n');
 }
 
-module.exports = { renderReleaseNotes, htmlToMarkdown };
+module.exports = { renderReleaseNotes, htmlToMarkdown, defaultNotesUrl };
 

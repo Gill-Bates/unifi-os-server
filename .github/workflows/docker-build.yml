@@ -827,7 +827,7 @@ jobs:
             const tagName = 'v' + version;
             const sha = context.sha;
             const promoteLatest = process.env.PROMOTE_LATEST === 'true';
-            const { renderReleaseNotes } = require('./.github/scripts/render-release-notes.js');
+            const { renderReleaseNotes, defaultNotesUrl } = require('./.github/scripts/render-release-notes.js');
             const trivy = Object.fromEntries(['amd64', 'arm64'].map((arch) => {
               const prefix = `TRIVY_${arch.toUpperCase()}_`;
               return [arch, {
@@ -845,7 +845,7 @@ jobs:
             const runId = context.runId;
             const runUrl = `https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${runId}`;
             const downloadApiUrl = 'https://download.svc.ui.com/v1/downloads/products/slugs/unifi-os-server';
-            const defaultReleaseNotesUrl = `https://community.ui.com/releases/r/uosserver/${version}`;
+            const defaultReleaseNotesUrl = defaultNotesUrl(version);
             const externalTimeoutMs = 15000;
 
             function rethrowWithReleasePermissionHint(error) {

@@ -152,6 +152,24 @@ test('markup is never passed through and Markdown specials are escaped', () => {
   assert.equal(htmlToMarkdown('<p># not heading</p><p>- not list</p><p>1. not list</p>'), '\\# not heading\n\n\\- not list\n\n\\1. not list');
 });
 
+test('a literal exclamation mark never turns a link into an image', () => {
+  for (const html of [
+    '<p>!<a href="https://a">x</a></p>',
+    '<p>wow!<a href="https://a">x</a></p>',
+    '<p>!<b><a href="https://a">x</a></b></p>',
+    '<p>!<b></b><a href="https://a">x</a></p>',
+    '<p><b>!</b><a href="https://a">x</a></p>',
+    '<p>!<i><b><a href="https://a">x</a></b></i> and !<a href="https://b">y</a></p>',
+    '<ul><li>!<a href="https://a">x</a></li></ul>',
+    '<p>&excl;<a href="https://a">x</a> &#33;<a href="https://a">x</a></p>'
+  ]) {
+    const md = htmlToMarkdown(html);
+    assert.doesNotMatch(md, /(?<!\\)!\[/, `${html} -> ${md}`);
+    assert.match(md, /\[[a-z]\]\(https:\/\/[ab]\/\)/);
+  }
+  assert.equal(htmlToMarkdown('<p>!<a href="https://a">x</a></p>'), '\\![x](https://a/)');
+});
+
 test('unknown, unclosed and mismatched markup degrades to readable text', () => {
   assert.equal(htmlToMarkdown('<custom-x>kept</custom-x> <section>also</section>'), 'kept also');
   assert.equal(htmlToMarkdown('<p>1 < 2 <b>open'), '1 \\< 2 open');
