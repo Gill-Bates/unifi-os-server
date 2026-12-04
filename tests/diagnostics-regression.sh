@@ -52,6 +52,8 @@ row_then() { grep -A1 -F -- "$1" "$OUT" | grep -qF -- "$2"; }   # detail line di
 no_escape() { ! grep -q $'\033' "$OUT"; }
 has_escape() { grep -q $'\033' "$OUT"; }
 fast_enough() { [ "$RC" -ne 124 ]; }
+elapsed_le() { [ "$ELAPSED" -le "$1" ]; }
+timed_run() { local t0=$SECONDS; run_diag "$@"; ELAPSED=$((SECONDS - t0)); }
 
 # ---------------------------------------------------------------------------
 # Script copy, tool box and mock programs
@@ -93,6 +95,7 @@ esac
 EOF
     mock journalctl <<'EOF'
 #!/bin/bash
+[ -e "$DIAG_FX/journal/hang" ] && exec sleep 600
 unit=""; n=100000
 while [ $# -gt 0 ]; do
   case "$1" in -u) unit="$2"; shift ;; -n) n="$2"; shift ;; esac; shift
@@ -103,6 +106,7 @@ tail -n "$n" "$DIAG_FX/journal/global"
 EOF
     mock ss <<'EOF'
 #!/bin/bash
+[ -e "$DIAG_FX/ss.hang" ] && exec sleep 600
 [ -e "$DIAG_FX/ss.fail" ] && { echo "ss: netlink error" >&2; exit 1; }
 cat "$DIAG_FX/ss.out"
 EOF
@@ -127,8 +131,11 @@ EOF
 [ -e "$DIAG_FX/pg/hang" ] && exec sleep 600
 [ -e "$DIAG_FX/pg/timeout" ] && exit 124
 [ -e "$DIAG_FX/pg/fail" ] && { echo "psql: error: connection to server failed" >&2; exit 2; }
-db="$(sed "s/.*datname='\(.*\)'.*/\1/" <<<"${@: -1}")"
-grep -qxF -- "$db" "$DIAG_FX/pg/databases" && echo 1
+case "${@: -1}" in
+  *"datname='"*) db="$(sed "s/.*datname='\(.*\)'.*/\1/" <<<"${@: -1}")"
+                 grep -qxF -- "$db" "$DIAG_FX/pg/databases" && echo 1 ;;
+  *) cat "$DIAG_FX/pg/databases" ;;
+esac
 exit 0
 EOF
 }
@@ -249,7 +256,18 @@ chk "active but restarted >=5: warning" has "active but restarted 7x — unstabl
 fx_new; set_unit unifi activating; run_diag
 chk "activating: warning" has "still starting (activating)"
 fx_new; set_unit unifi inactive enabled; run_diag
-chk "inactive but enabled: warning" has "inactive but enabled"
+chk "required unifi inactive+enabled: FAIL (decision 2)" bash -c "grep -qF 'inactive but enabled' '$OUT' && grep -qF 'Failures  : 1' '$OUT'"
+fx_new; set_unit ulp-go inactive enabled; run_diag
+chk "optional inactive+enabled stays a warning" bash -c "grep -qF 'inactive but enabled' '$OUT' && grep -qF 'Failures  : 0' '$OUT' && grep -qF 'Warnings  : 1' '$OUT'"
+fx_new; set_unit unifi-core inactive enabled; run_diag
+chk "required unifi-core inactive+enabled: FAIL" parsed 1 0
+fx_new; set_unit unifi-core inactive disabled; run_diag
+chk "required unifi-core inactive+disabled: FAIL, not INFO" bash -c "grep -qF 'required service is disabled' '$OUT' && ! grep -qF 'inactive (disabled)' '$OUT'"
+chk "required unifi-core inactive+disabled: counted as failure" parsed 1 0
+fx_new; set_unit unifi inactive disabled; run_diag
+chk "required unifi inactive+disabled: FAIL" parsed 1 0
+fx_new; set_unit unifi-core activating; run_diag
+chk "required unifi-core activating: WARN only" parsed 0 1
 fx_new; set_unit ulp-go inactive disabled; run_diag
 chk "optional inactive+disabled: INFO row, no counter" bash -c "grep -qF 'inactive (disabled)' '$OUT' && grep -qF 'Warnings  : 0' '$OUT'"
 fx_new; set_unit nginx inactive enabled; run_diag
@@ -278,9 +296,16 @@ chk "hint for a missing database is attached to the MISSING row" row_then "MISSI
 chk "database absent after a successful query: MISSING failure row and hint" bash -c "grep -qF 'MISSING' '$OUT' && grep -qF 'Missing databases cause service failures' '$OUT'"
 chk "database absent: exactly one failure" parsed 1 0
 fx_new; touch "$FX/pg/fail"; run_diag
-xchk "psql error is not reported as MISSING databases" "F1: failed query treated as absent database" lacks "MISSING"
+chk "psql error is not reported as MISSING databases" lacks "MISSING"
+chk "psql error: NOT CHECKABLE warning with reason, no failure" bash -c "grep -qF 'NOT CHECKABLE — psql query failed (exit status 2)' '$OUT'" 
+chk "psql error: counted as warning only" parsed 0 1
 fx_new; touch "$FX/pg/timeout"; run_diag
-xchk "psql timeout is not reported as MISSING databases" "F1: exit 124 treated as absent database" lacks "MISSING"
+chk "psql timeout is not reported as MISSING databases" lacks "MISSING"
+chk "psql timeout: warning only" parsed 0 1
+fx_new; touch "$FX/pg/hang"; timed_run DIAGNOSTICS_QUERY_TIMEOUT=1
+chk "hanging psql: NOT CHECKABLE after the limit, no MISSING" bash -c "grep -qF 'timed out after 3s' '$OUT' && ! grep -qF MISSING '$OUT'"
+chk "hanging psql: counted as warning only" parsed 0 1
+chk "hanging psql: run stays short" elapsed_le 15
 
 # --- Listeners ---------------------------------------------------------------------
 fx_new; sed -i '/3478/d' "$FX/ss.out"; run_diag
@@ -296,7 +321,12 @@ fx_new; sed -i '/:443 /d' "$FX/ss.out"; echo 'tcp LISTEN 0 443 127.0.0.1:9999 0.
 chk "queue column value 443 is not a listener on port 443" has "NOT listening — Web UI"
 fx_new; touch "$FX/ss.fail"; run_diag
 chk "ss failure: summary still reached" has "Failures  :"
-xchk "failing ss is not reported as 'NOT listening'" "F3: tool error treated as closed port" lacks "NOT listening"
+chk "failing ss is not reported as 'NOT listening'" lacks "NOT listening"
+chk "failing ss: one NOT CHECKABLE warning, no failure" bash -c "grep -qF 'NOT CHECKABLE — ss failed' '$OUT'" 
+chk "failing ss: Failures 0, Warnings 1" parsed 0 1
+fx_new; touch "$FX/ss.hang"; timed_run DIAGNOSTICS_QUERY_TIMEOUT=1
+chk "hanging ss: NOT CHECKABLE with timeout reason, no failure" bash -c "grep -qF 'NOT CHECKABLE — ss failed (timed out after 1s)' '$OUT'" 
+chk "hanging ss: Failures 0" has "Failures  : 0"
 
 # --- Volumes -----------------------------------------------------------------------
 fx_new; rm -r "${FX:?}/srv"; run_diag
@@ -309,6 +339,8 @@ fx_new; echo "$FX/srv 5242880" > "$FX/df.map"; run_diag
 chk "volume below spec: warning" has "5120 MB free"
 fx_new; touch "$FX/df.fail"; run_diag
 chk "df failing everywhere: summary still reached" has "Failures  :"
+chk "df failing everywhere: not reported as 0 MB free" lacks "CRITICAL: 0 MB"
+chk "df failing everywhere: NOT CHECKABLE warnings only (1 disk + 8 volumes)" parsed 0 9
 fx_new; touch "$FX/df.headeronly"; run_diag
 chk "df returning only a header does not abort the run" has "Failures  :"
 chk "df header only: volume rows warn that free space is not determinable" count_is 0 8
@@ -401,20 +433,35 @@ xchk "TERM=dumb on a TTY disables colours" "TERM is not read" no_escape
 for v in DIAGNOSTICS_WARN_RAM_MB DIAGNOSTICS_CRIT_DISK_MB DIAGNOSTICS_JOURNAL_MAX_LINES; do
     fx_new; run_diag "$v=abc"
     chk "$v=abc: summary still reached" has "Failures  :"
-    xchk "$v=abc: rejected with a message naming the variable, no raw bash error" "F7: no numeric validation" \
+    chk "$v=abc: rejected with a message naming the variable, no raw bash error" \
         bash -c "! grep -q 'integer expression expected\|syntax error' '$OUT' && grep -qF '$v' '$OUT'"
+    chk "$v=abc: one warning row naming the default, no failure" bash -c "grep -qF 'using default' '$OUT' && grep -qF 'Failures  : 0' '$OUT' && grep -qF 'Warnings  : 1' '$OUT'"
 done
+fx_new; run_diag DIAGNOSTICS_QUERY_TIMEOUT=0
+chk "out-of-range value is rejected like a malformed one" bash -c "grep -qF 'DIAGNOSTICS_QUERY_TIMEOUT' '$OUT' && grep -qF 'using default 5' '$OUT'"
+fx_new; run_diag DIAGNOSTICS_CRIT_DISK_MB=08 DIAGNOSTICS_JOURNAL_MAX_LINES=0100
+chk "leading zeros are decimal, not an octal error" bash -c "grep -qF 'Warnings  : 0' '$OUT' && ! grep -q 'value too great' '$OUT'"
+fx_new; run_diag DIAGNOSTICS_DATA_DIR=relative/path
+chk "DIAGNOSTICS_DATA_DIR relative: warning and default used" bash -c "grep -qF 'DIAGNOSTICS_DATA_DIR' '$OUT' && grep -qF 'free on $FX/var/lib' '$OUT' && grep -qF 'Failures  : 0' '$OUT'"
+fx_new; run_diag DIAGNOSTICS_DATA_DIR=$'/tmp/a\nb'
+chk "DIAGNOSTICS_DATA_DIR with a newline is rejected" bash -c "grep -qF 'DIAGNOSTICS_DATA_DIR' '$OUT' && grep -qF 'Warnings  : 1' '$OUT'"
 
 # --- Unusual system states ------------------------------------------------------------------------------
 fx_new; touch "$FX/ctl/fail" "$FX/ss.fail" "$FX/df.fail" "$FX/journal/global-fail" "$FX/pg/fail"; rm "$FX/proc/meminfo"; run_diag
 chk "everything broken: summary reached, exit 1" bash -c "grep -qF 'Failures  :' '$OUT' && [ $RC -eq 1 ]"
 fx_new; touch "$FX/ctl/fail"; run_diag
 chk "systemctl unreachable: summary reached" has "Failures  :"
-xchk "unreachable systemctl is not reported as 'unit not found'" "E4/F4: tool error conflated with absent unit" lacks "unit not found"
-fx_new; set_unit unifi-core inactive disabled; run_diag
-xchk "required unifi-core inactive+disabled is not a silent INFO" "F2: required tier ignored for inactive" lacks "inactive (disabled)"
-fx_new; touch "$FX/ctl/hang"; DIAG_TIMEOUT=6 run_diag
-xchk "hanging systemctl does not hang the tool" "F4: systemctl calls have no time limit" fast_enough
+chk "unreachable systemctl is not reported as 'unit not found'" lacks "unit not found"
+chk "unreachable systemctl: NOT CHECKABLE warnings, Failures 0" bash -c "grep -qF 'NOT CHECKABLE — systemctl cannot reach systemd' '$OUT' && grep -qF 'Failures  : 0' '$OUT' && ! grep -qF 'Warnings  : 0' '$OUT'"
+fx_new; touch "$FX/ctl/hang"; DIAG_TIMEOUT=10 timed_run DIAGNOSTICS_QUERY_TIMEOUT=1
+chk "hanging systemctl does not hang the tool" fast_enough
+chk "hanging systemctl: summary reached, Failures 0, NOT CHECKABLE with timeout reason" bash -c "grep -qF 'systemctl timed out after 1s' '$OUT' && grep -qF 'Failures  : 0' '$OUT'"
+chk "hanging systemctl: one probe only, not one timeout per unit" elapsed_le 5
+fx_new; touch "$FX/journal/hang"; timed_run DIAGNOSTICS_QUERY_TIMEOUT=1
+chk "hanging journalctl: reported as NOT CHECKABLE, summary reached" bash -c "grep -qF 'NOT CHECKABLE: journalctl timed out after 3s' '$OUT' && grep -qF 'Failures  : 0' '$OUT'"
+fx_new; touch "$FX/ss.hang"; DIAG_TIMEOUT=20 timed_run DIAGNOSTICS_QUERY_TIMEOUT=3 DIAGNOSTICS_TIME_BUDGET=3
+chk "exhausted time budget: later checks are NOT CHECKABLE, not failures" bash -c "grep -qF 'time budget of 3s exhausted' '$OUT' && grep -qF 'Failures  : 0' '$OUT'"
+chk "exhausted time budget: total run bounded by the budget" elapsed_le 8
 fx_new; set_unit rabbitmq-server failed enabled
 printf '%s\n' 'Jan 01 host rabbitmq-server[1]: beam.smp crashed' > "$FX/journal/unit-rabbitmq-server"; run_diag
 chk "RabbitMQ crash signature gives no rm -rf recommendation" lacks "rm -rf"

@@ -123,6 +123,66 @@ detail_line() { DETAIL_LINES+=( "${#TABLE_ROWS[@]}|   ${1}" ); }
 hint_line()   { DETAIL_LINES+=( "${#TABLE_ROWS[@]}|💡 ${1}" ); }
 log_line()    { DETAIL_LINES+=( "${#TABLE_ROWS[@]}|   │ ${1}" ); }
 
+# A check that could not be carried out is a warning, never a finding about the system.
+row_nc() { row_warn "$1" "NOT CHECKABLE — ${2}"; }
+
+# ---------------------------------------------------------------------------
+# q <cmd...> — run a blocking query with a time limit. Sets Q_OUT, Q_RC, Q_NC
+# (1 = could not be checked: timeout, tool error or exhausted budget) and Q_REASON.
+# QT overrides the per-call limit, QERR keeps stderr in a file.
+# ---------------------------------------------------------------------------
+Q_OUT=""; Q_RC=0; Q_NC=0; Q_REASON=""
+q() {
+    local t="${QT:-$QUERY_TIMEOUT}" left=$(( TIME_BUDGET - SECONDS ))
+    [ "$left" -lt "$t" ] && t=$left
+    Q_OUT=""; Q_RC=0; Q_NC=0; Q_REASON=""
+    if [ "$t" -lt 1 ]; then
+        Q_NC=1; Q_REASON="time budget of ${TIME_BUDGET}s exhausted"
+        return 0
+    fi
+    Q_OUT="$(timeout -k 1 "$t" "$@" 2>"${QERR:-/dev/null}" </dev/null)"; Q_RC=$?
+    if [ "$Q_RC" -eq 124 ] || [ "$Q_RC" -eq 137 ]; then
+        Q_NC=1; Q_REASON="timed out after ${t}s"
+    elif [ "$Q_RC" -ge 125 ]; then
+        Q_NC=1; Q_REASON="could not be run (exit ${Q_RC})"
+    elif [ "$Q_RC" -ne 0 ]; then
+        Q_REASON="exit status ${Q_RC}"
+    fi
+    return 0
+}
+
+# One failed or hung systemctl call makes every later one pointless, so it disables them.
+SYSTEMD_OK=1; SYSTEMD_REASON=""
+sctl() {
+    if [ "$SYSTEMD_OK" -ne 1 ]; then
+        Q_OUT=""; Q_RC=0; Q_NC=1; Q_REASON="$SYSTEMD_REASON"
+        return 0
+    fi
+    q systemctl "$@"
+    if [ "$Q_NC" -eq 1 ]; then
+        SYSTEMD_OK=0; SYSTEMD_REASON="systemctl ${Q_REASON}"; Q_REASON="$SYSTEMD_REASON"
+    fi
+    return 0
+}
+
+# unit_probe <svc> — sets UNIT_STATUS to found, missing or nc (with Q_REASON).
+unit_probe() {
+    sctl cat "${1}.service"
+    if   [ "$Q_NC" -eq 1 ]; then UNIT_STATUS=nc
+    elif [ "$Q_RC" -eq 0 ]; then UNIT_STATUS=found
+    else                         UNIT_STATUS=missing
+    fi
+}
+
+# unit_restarts <svc> — sets RESTART_N (0 when unreadable) and RESTART_NC to a reason or "".
+unit_restarts() {
+    RESTART_N=0; RESTART_NC=""
+    sctl show "$1" -p NRestarts --value
+    if [ "$Q_NC" -eq 1 ]; then RESTART_NC="$Q_REASON"
+    elif [[ "$Q_OUT" =~ ^[0-9]+$ ]]; then RESTART_N="$Q_OUT"
+    fi
+}
+
 # ---------------------------------------------------------------------------
 # render_table — prints all collected rows as a formatted table, then flushes
 # detail lines that belong to non-OK rows underneath.
@@ -198,7 +258,9 @@ render_table() {
 analyze_journal() {
     local svc="$1"
     local log
-    log="$(journalctl -u "$svc" -n 40 --no-pager --output=short-iso 2>/dev/null || true)"
+    q journalctl -u "$svc" -n 40 --no-pager --output=short-iso
+    [ "$Q_NC" -eq 1 ] && { detail_line "Journal NOT CHECKABLE for ${svc} (${Q_REASON})."; return; }
+    log="$Q_OUT"
     [ -z "$log" ] && { detail_line "No journal data for ${svc}."; return; }
 
     detail_line "Last journal entries:"
@@ -287,6 +349,10 @@ printf "  ${GRAY}Image     : ${R}${WHITE}%s (%s)${R}\n" "${UOS_SERVER_VERSION:-u
 # ===========================================================================
 _CAT="Resources"
 
+for _note in "${ENV_NOTES[@]+"${ENV_NOTES[@]}"}"; do
+    row_warn "${_note%%|*}" "${_note#*|}"
+done
+
 # RAM — prefer cgroup memory limit over host total (reflects container reality)
 CG_PATH="$(awk -F: '$1=="0"{print $3}' /proc/self/cgroup 2>/dev/null || echo '')"
 MEM_MAX="$(cat "/sys/fs/cgroup${CG_PATH}/memory.max" 2>/dev/null || echo 'max')"
@@ -311,10 +377,17 @@ else
 fi
 
 # Disk — check the data volume (primary write target)
-DATA_DIR="${DIAGNOSTICS_DATA_DIR:-/var/lib}"
-DISK_FREE_MB="$(df -P -k "$DATA_DIR" 2>/dev/null | awk 'NR==2{print int($4/1024)}')"
+DATA_DIR_DEFAULT="/var/lib"
+DATA_DIR="${DIAGNOSTICS_DATA_DIR:-$DATA_DIR_DEFAULT}"
+if [ "${#DATA_DIR}" -gt 4096 ] || ! [[ "$DATA_DIR" =~ ^/[^[:cntrl:]]*$ ]]; then
+    row_warn "DIAGNOSTICS_DATA_DIR" "invalid value (expected an absolute path without control characters, at most 4096 characters) — using default ${DATA_DIR_DEFAULT}"
+    DATA_DIR="$DATA_DIR_DEFAULT"
+fi
+q df -P -k "$DATA_DIR"
+DISK_FREE_MB=""
+[ "$Q_NC" -eq 1 ] || DISK_FREE_MB="$(awk 'NR==2 && $4 ~ /^[0-9]+$/ {print int($4/1024)}' <<< "$Q_OUT")"
 if   [ -z "${DISK_FREE_MB:-}" ]; then
-    row_warn "Disk" "could not determine free space on ${DATA_DIR}"
+    row_nc "Disk" "free space on ${DATA_DIR} unknown (df ${Q_REASON:-returned no usable output})"
 elif [ "$DISK_FREE_MB" -lt "$CRIT_DISK_MB" ]; then
     row_fail "Disk" "${DISK_FREE_MB} MB free on ${DATA_DIR} — databases will degrade or stop"
     hint_line "Free disk space immediately. MongoDB and PostgreSQL will corrupt data on full disk."
@@ -367,23 +440,36 @@ UNIFI_SERVICES=(
     "unifi-credential-server:Credential Server:optional"
 )
 
+# Probe once: with systemd unreachable every per-unit result would be a false "not found".
+sctl is-system-running
+if [ "$Q_NC" -eq 0 ] && [ "$Q_RC" -ne 0 ] && [[ -z "$Q_OUT" || "$Q_OUT" = offline || "$Q_OUT" = unknown ]]; then
+    SYSTEMD_OK=0; SYSTEMD_REASON="systemctl cannot reach systemd (exit ${Q_RC})"
+fi
+
 for entry in "${UNIFI_SERVICES[@]}"; do
     svc="${entry%%:*}"; rest="${entry#*:}"; label="${rest%%:*}"; tier="${rest##*:}"
 
-    if ! systemctl cat "${svc}.service" >/dev/null 2>&1; then
+    unit_probe "$svc"
+    if [ "$UNIT_STATUS" = nc ]; then
+        row_nc "$label" "$Q_REASON"
+        continue
+    elif [ "$UNIT_STATUS" = missing ]; then
         [ "$tier" = "required" ] \
             && row_fail "$label" "unit not found — image may be incomplete" \
             || row_info "$label" "not installed (optional)"
         continue
     fi
 
-    STATE="$(systemctl is-active "${svc}" 2>/dev/null || true)"
-    ENABLED="$(systemctl is-enabled "${svc}" 2>/dev/null || true)"
-    RESTART_N="$(systemctl show "${svc}" -p NRestarts --value 2>/dev/null || echo 0)"
+    sctl is-active "${svc}"
+    if [ "$Q_NC" -eq 1 ]; then row_nc "$label" "service state unknown (${Q_REASON})"; continue; fi
+    STATE="$Q_OUT"
 
     case "$STATE" in
         active)
-            if [ "${RESTART_N:-0}" -ge "$RESTART_WARN_N" ]; then
+            unit_restarts "$svc"
+            if [ -n "$RESTART_NC" ]; then
+                row_nc "$label" "running, restart count unknown (${RESTART_NC})"
+            elif [ "$RESTART_N" -ge "$RESTART_WARN_N" ]; then
                 row_warn "$label" "active but restarted ${RESTART_N}x — unstable"
                 analyze_journal "${svc}"
             else
@@ -394,9 +480,21 @@ for entry in "${UNIFI_SERVICES[@]}"; do
             row_fail "$label" "FAILED"
             analyze_journal "${svc}" ;;
         inactive)
-            [ "$ENABLED" = "disabled" ] \
-                && row_info "$label" "inactive (disabled)" \
-                || { row_warn "$label" "inactive but enabled"; analyze_journal "${svc}"; } ;;
+            sctl is-enabled "${svc}"
+            if [ "$Q_NC" -eq 1 ]; then ENABLED=""; else ENABLED="$Q_OUT"; fi
+            if [ "$tier" = "required" ]; then
+                case "$ENABLED" in
+                    enabled)  row_fail "$label" "inactive but enabled — required service is not running" ;;
+                    disabled) row_fail "$label" "inactive and disabled — required service is disabled" ;;
+                    *)        row_fail "$label" "inactive (enablement: ${ENABLED:-unknown}) — required service is not running" ;;
+                esac
+                analyze_journal "${svc}"
+            elif [ "$ENABLED" = "disabled" ]; then
+                row_info "$label" "inactive (disabled)"
+            else
+                row_warn "$label" "inactive but enabled"; analyze_journal "${svc}"
+            fi ;;
+        "") row_nc "$label" "service state unknown (systemctl returned no state)" ;;
         *) row_warn "$label" "unknown state: ${STATE}" ;;
     esac
 done
@@ -441,19 +539,27 @@ SUPPORT_SERVICES+=(
 for entry in "${SUPPORT_SERVICES[@]}"; do
     svc="${entry%%:*}"; rest="${entry#*:}"; label="${rest%%:*}"; tier="${rest##*:}"
 
-    if ! systemctl cat "${svc}.service" >/dev/null 2>&1; then
+    unit_probe "$svc"
+    if [ "$UNIT_STATUS" = nc ]; then
+        row_nc "$label" "$Q_REASON"
+        continue
+    elif [ "$UNIT_STATUS" = missing ]; then
         [ "$tier" = "required" ] \
             && row_fail "$label" "unit not found — image may be incomplete" \
             || row_info "$label" "not installed (optional)"
         continue
     fi
 
-    STATE="$(systemctl is-active "${svc}" 2>/dev/null || true)"
-    RESTART_N="$(systemctl show "${svc}" -p NRestarts --value 2>/dev/null || echo 0)"
+    sctl is-active "${svc}"
+    if [ "$Q_NC" -eq 1 ]; then row_nc "$label" "service state unknown (${Q_REASON})"; continue; fi
+    STATE="$Q_OUT"
 
     case "$STATE" in
         active)
-            if [ "${RESTART_N:-0}" -ge "$RESTART_WARN_N" ]; then
+            unit_restarts "$svc"
+            if [ -n "$RESTART_NC" ]; then
+                row_nc "$label" "running, restart count unknown (${RESTART_NC})"
+            elif [ "$RESTART_N" -ge "$RESTART_WARN_N" ]; then
                 row_warn "$label" "active but restarted ${RESTART_N}x — crash loop"
                 analyze_journal "${svc}"
             else
@@ -463,6 +569,7 @@ for entry in "${SUPPORT_SERVICES[@]}"; do
             row_fail "$label" "FAILED"
             analyze_journal "${svc}" ;;
         activating) row_warn "$label" "still starting (activating)" ;;
+        "")         row_nc "$label" "service state unknown (systemctl returned no state)" ;;
         *)          row_warn "$label" "state: ${STATE}" ;;
     esac
 done
@@ -482,29 +589,34 @@ if [ -z "$PG_MAJOR" ]; then
 elif [ ! -f "${PG_DATA}/PG_VERSION" ]; then
     row_fail "Cluster" "not initialized — ${PG_DATA}/PG_VERSION missing"
     hint_line "Preseed step may have failed. Check: docker logs <container>"
-elif ! systemctl is-active --quiet "${PG_UNIT}" 2>/dev/null; then
+elif sctl is-active --quiet "${PG_UNIT}"; [ "$Q_NC" -eq 1 ]; then
+    row_nc "Databases" "PostgreSQL state unknown (${Q_REASON}) — database checks not executable"
+elif [ "$Q_RC" -ne 0 ]; then
     row_warn "Databases" "PostgreSQL not running — skipped"
 else
     MISSING_HINT_DONE=0
-    # Not a mirror of db_configs in uos-entrypoint.sh: services create their own databases
-    # in the live cluster (${PG_DATA}); unifi-credential-server is not shipped, so it is not checked.
-    for db in "ulp-go" "ulp-go-syslog" "uid" \
-              "ucs-agent" "unifi-directory" "unifi-identity-update"; do
-        # timeout: psql blocks forever when PostgreSQL is up but wedged (exhausted
-        # pool, deadlock) — exactly the state this tool is meant to report on.
-        EXISTS="$(timeout 10 runuser -u postgres -- "${PG_BIN}/psql" -tAc \
-            "SELECT 1 FROM pg_database WHERE datname='${db}'" 2>/dev/null \
-            | tr -d '[:space:]')"
-        if [ "$EXISTS" = "1" ]; then
-            row_ok  "$db" "present"
-        else
-            row_fail "$db" "MISSING"
-            if [ "$MISSING_HINT_DONE" -eq 0 ]; then
-                hint_line "Missing databases cause service failures. Restart container to re-trigger preseed."
-                MISSING_HINT_DONE=1
+    # One query: its exit status is judged apart from its result, so a failed or hung
+    # psql is "not checkable" and only a successful query can prove a database absent.
+    QT="$LONG_TIMEOUT" q runuser -u postgres -- "${PG_BIN}/psql" -tAc "SELECT datname FROM pg_database"
+    if [ "$Q_NC" -eq 1 ] || [ "$Q_RC" -ne 0 ]; then
+        row_nc "Databases" "psql query failed (${Q_REASON}) — database presence unknown"
+    else
+        PG_DBS="$Q_OUT"
+        # Not a mirror of db_configs in uos-entrypoint.sh: services create their own databases
+        # in the live cluster (${PG_DATA}); unifi-credential-server is not shipped, so it is not checked.
+        for db in "ulp-go" "ulp-go-syslog" "uid" \
+                  "ucs-agent" "unifi-directory" "unifi-identity-update"; do
+            if grep -qxF -- "$db" <<< "$PG_DBS"; then
+                row_ok  "$db" "present"
+            else
+                row_fail "$db" "MISSING"
+                if [ "$MISSING_HINT_DONE" -eq 0 ]; then
+                    hint_line "Missing databases cause service failures. Restart container to re-trigger preseed."
+                    MISSING_HINT_DONE=1
+                fi
             fi
-        fi
-    done
+        done
+    fi
 fi
 
 render_table "PostgreSQL Databases"
@@ -518,7 +630,8 @@ render_table "PostgreSQL Databases"
 # ===========================================================================
 _CAT="Listeners"
 
-LISTENERS="$(ss -tulnH 2>/dev/null || true)"
+q ss -tulnH
+LISTENERS="$Q_OUT"
 
 # format: "proto:port:label"
 PORT_LIST=(
@@ -529,17 +642,21 @@ PORT_LIST=(
     "udp:10003:Device discovery"
 )
 
-for entry in "${PORT_LIST[@]}"; do
-    IFS=':' read -r proto port label <<< "$entry"
-    # Column 5 of 'ss -tulnH' is the local address; other columns hold queue sizes.
-    if awk -v p="$proto" -v n="$port" '$1==p { a=$5; sub(/.*:/, "", a); if (a==n) f=1 } END { exit !f }' <<< "$LISTENERS"; then
-        row_ok  "${port}/${proto}" "${label}"
-    else
-        row_fail "${port}/${proto}" "NOT listening — ${label}"
-        hint_line "Check which service owns this port and review its journal."
-        hint_line "If listening: verify host firewall and 'ports:' mapping in docker-compose.yaml."
-    fi
-done
+if [ "$Q_NC" -eq 1 ] || [ "$Q_RC" -ne 0 ]; then
+    row_nc "Listeners" "ss failed (${Q_REASON}) — listening ports unknown"
+else
+    for entry in "${PORT_LIST[@]}"; do
+        IFS=':' read -r proto port label <<< "$entry"
+        # Column 5 of 'ss -tulnH' is the local address; other columns hold queue sizes.
+        if awk -v p="$proto" -v n="$port" '$1==p { a=$5; sub(/.*:/, "", a); if (a==n) f=1 } END { exit !f }' <<< "$LISTENERS"; then
+            row_ok  "${port}/${proto}" "${label}"
+        else
+            row_fail "${port}/${proto}" "NOT listening — ${label}"
+            hint_line "Check which service owns this port and review its journal."
+            hint_line "If listening: verify host firewall and 'ports:' mapping in docker-compose.yaml."
+        fi
+    done
+fi
 
 render_table "Network Listeners"
 
@@ -572,14 +689,19 @@ for entry in "${VOLUME_LIST[@]}"; do
         continue
     fi
 
-    if mountpoint -q "$mnt" 2>/dev/null; then
-        AVAIL_KB="$(df -k --output=avail "$mnt" 2>/dev/null | tail -1 | tr -d ' ')"
-        # A header-only df output is not a number; empty (df failed) keeps the old 0 MB reading.
-        if [ -n "$AVAIL_KB" ] && ! [[ "$AVAIL_KB" =~ ^[0-9]+$ ]]; then
-            row_warn "$label" "free space not determinable (${mnt})"
+    q mountpoint -q "$mnt"
+    if [ "$Q_NC" -eq 1 ]; then
+        row_nc "$label" "mount state unknown (${Q_REASON}: ${mnt})"
+    elif [ "$Q_RC" -eq 0 ]; then
+        q df -k --output=avail "$mnt"
+        AVAIL_KB=""
+        [ "$Q_NC" -eq 1 ] || AVAIL_KB="$(tail -1 <<< "$Q_OUT" | tr -d ' ')"
+        # No output, a header only or a failed df is not a reading: never report it as 0 MB free.
+        if ! [[ "$AVAIL_KB" =~ ^[0-9]+$ ]]; then
+            row_nc "$label" "free space not determinable (${Q_REASON:-df returned no number}: ${mnt})"
             continue
         fi
-        AVAIL_MB=$(( ${AVAIL_KB:-0} / 1024 ))
+        AVAIL_MB=$(( AVAIL_KB / 1024 ))
         if   [ "$AVAIL_MB" -lt "$CRIT_DISK_MB" ]; then
             row_fail "$label" "CRITICAL: ${AVAIL_MB} MB free (${mnt})"
             hint_line "Disk critically low — services may crash or corrupt data."
@@ -634,9 +756,12 @@ fi
 # to read: up to 5.1.21 it derived the model from /usr/lib/version, since 5.1.37
 # from /usr/lib/app_model. Checking the outcome survives the next such move.
 if [ -x /sbin/ubnt-tools ]; then
-    CONSOLE_MODEL="$(timeout 10 /sbin/ubnt-tools id 2>/dev/null \
-        | awk -F= '$1=="board.shortname"{print $2; exit}')"
-    if [ -n "$CONSOLE_MODEL" ]; then
+    QT="$LONG_TIMEOUT" q /sbin/ubnt-tools id
+    CONSOLE_MODEL=""
+    [ "$Q_NC" -eq 1 ] || CONSOLE_MODEL="$(awk -F= '$1=="board.shortname"{print $2; exit}' <<< "$Q_OUT")"
+    if [ "$Q_NC" -eq 1 ]; then
+        row_nc "Console model" "ubnt-tools id ${Q_REASON}"
+    elif [ -n "$CONSOLE_MODEL" ]; then
         row_ok "Console model" "$CONSOLE_MODEL"
     else
         row_fail "Console model" "unresolved — unifi-core cannot start"
@@ -679,15 +804,23 @@ printf "\n%s%s▶ Recent Errors %s(last 15 min, all units)%s\n" \
     "$BLUE" "$BOLD" "$DIM" "$R"
 printf "%s  ──────────────────────────────────────────────%s\n" "$GRAY" "$R"
 
-if ! systemctl is-active --quiet systemd-journald 2>/dev/null; then
+sctl is-active --quiet systemd-journald
+if [ "$Q_NC" -eq 1 ]; then
+    printf "  %s⚠%s  NOT CHECKABLE — journald state unknown (%s)\n" "$YELLOW" "$R" "$Q_REASON"
+    WARNINGS=$((WARNINGS+1))
+elif [ "$Q_RC" -ne 0 ]; then
     printf "  %s⚠%s  journald not running — cannot read error log\n" "$YELLOW" "$R"
     WARNINGS=$((WARNINGS+1))
 else
     JOURNAL_ERR_FILE="$(mktemp 2>/dev/null || true)"
-    if [ -z "$JOURNAL_ERR_FILE" ] || ! RAW_SYS_ERRORS="$(journalctl --since "15 minutes ago" -p err..emerg \
-        -n "$JOURNAL_MAX_LINES" \
-        --no-pager --output=short-iso 2>"$JOURNAL_ERR_FILE")"; then
+    if [ -n "$JOURNAL_ERR_FILE" ]; then
+        QT="$LONG_TIMEOUT" QERR="$JOURNAL_ERR_FILE" q journalctl --since "15 minutes ago" -p err..emerg \
+            -n "$JOURNAL_MAX_LINES" --no-pager --output=short-iso
+        RAW_SYS_ERRORS="$Q_OUT"
+    fi
+    if [ -z "$JOURNAL_ERR_FILE" ] || [ "$Q_NC" -eq 1 ] || [ "$Q_RC" -ne 0 ]; then
         JOURNAL_ERR_REASON="$(head -n 1 "${JOURNAL_ERR_FILE:-/dev/null}" 2>/dev/null | strip_ctl || true)"
+        [ "$Q_NC" -eq 1 ] && JOURNAL_ERR_REASON="NOT CHECKABLE: journalctl ${Q_REASON}"
         printf "  %s⚠%s  Journal unavailable — error status unknown (%s)\n" \
             "$YELLOW" "$R" "${JOURNAL_ERR_REASON:-journalctl failed or no temp file}"
         WARNINGS=$((WARNINGS+1))
