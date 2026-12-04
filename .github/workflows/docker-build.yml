@@ -78,28 +78,34 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build-amd64:
-    name: Build amd64 image
-    runs-on: ubuntu-24.04
+  build:
+    name: Build ${{ matrix.arch }} image
+    runs-on: ${{ matrix.runner }}
     # Backstop only. build.sh bounds itself well below this (extraction 30min +
     # validation ~25min), so its own timeouts fire first and still run the
     # failure-artifact upload. A job timeout cancels the job outright and takes
     # those artifacts with it, so it must sit *above* the internal ceiling.
     timeout-minutes: 75
-    outputs:
-      version: ${{ steps.build.outputs.version }}
-      trivy_summary: ${{ steps.trivy_summary.outputs.summary }}
-      trivy_status: ${{ steps.trivy_summary.outputs.status }}
-      trivy_critical: ${{ steps.trivy_summary.outputs.critical }}
-      trivy_high: ${{ steps.trivy_summary.outputs.high }}
-      image_digest: ${{ steps.push.outputs.digest }}
-      image_id: ${{ steps.image_id.outputs.id }}
     permissions:
       contents: read
+    strategy:
+      # Each leg keeps its own failure artifacts; a failed arch must not cancel the other's diagnosis.
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            platform: linux/amd64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            platform: linux/arm64
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4.0.0
@@ -107,23 +113,25 @@ jobs:
           driver-opts: |
             network=host
 
-      - name: Log in to Docker Hub
+      - name: Log in to Docker Hub (build)
         if: github.event.inputs.push != 'false'
         uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+          logout: false
 
-      - name: Build amd64 image
+      - name: Build ${{ matrix.arch }} image
         id: build
         env:
           IMAGE_NAME: ${{ env.IMAGE_NAME }}
           PUSH: 'false'
-          PLATFORMS: linux/amd64
+          PLATFORMS: ${{ matrix.platform }}
           VERSION: ${{ github.event.inputs.version }}
           INPUT_VERSION: ${{ github.event.inputs.version }}
-          UNIFI_OS_URL_X64: ${{ github.event.inputs.url_x64 }}
+          UNIFI_OS_URL_X64: ${{ matrix.arch == 'amd64' && github.event.inputs.url_x64 || '' }}
+          UNIFI_OS_URL_ARM64: ${{ matrix.arch == 'arm64' && github.event.inputs.url_arm64 || '' }}
         run: |
           # INPUT_VERSION is set in env above (not inline expressions) to prevent
           # shell injection: GitHub expands expressions textually before shell runs.
@@ -157,118 +165,37 @@ jobs:
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "Built version: ${VERSION}"
 
-      - name: Upload failure artifacts (amd64)
+      # Credentials stay off the runner while the built image is smoke-tested and scanned.
+      - name: Log out of Docker Hub (build)
+        if: always() && github.event.inputs.push != 'false'
+        run: docker logout "$REGISTRY"
+
+      - name: Upload failure artifacts (${{ matrix.arch }})
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: failure-artifacts-amd64
+          name: failure-artifacts-${{ matrix.arch }}
           path: /tmp/uos-build-*/failure-*
           retention-days: 90
           if-no-files-found: ignore
 
-      - name: Record image ID (amd64)
+      - name: Record image ID (${{ matrix.arch }})
         id: image_id
         env:
-          IMAGE_REF: ${{ env.IMAGE_NAME }}:${{ steps.build.outputs.version }}-amd64
+          ARCH: ${{ matrix.arch }}
+          IMAGE_REF: ${{ env.IMAGE_NAME }}:${{ steps.build.outputs.version }}-${{ matrix.arch }}
         run: |
           # Metadata only: the release job maps the Trivy report to this exact image. A failure must not block the build.
           if IMAGE_ID="$(docker image inspect --format '{{.Id}}' "$IMAGE_REF")"; then
             echo "id=${IMAGE_ID}" >> "$GITHUB_OUTPUT"
           else
-            echo "::warning title=Image ID unavailable (amd64)::the Trivy report cannot be published as a release asset"
+            echo "::warning title=Image ID unavailable (${ARCH})::the Trivy report cannot be published as a release asset"
           fi
 
-      - name: Trivy vulnerability scan (amd64)
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          image-ref: '${{ env.IMAGE_NAME }}:${{ steps.build.outputs.version }}-amd64'
-          format: 'json'
-          output: 'trivy-amd64.json'
-          exit-code: ${{ github.event.inputs.enforce_trivy_gate == 'true' && '1' || '0' }}
-          ignore-unfixed: true
-          vuln-type: 'os,library'
-          severity: 'CRITICAL,HIGH'
-          timeout: '10m'
-          trivyignores: '.trivyignore'
-
-      - name: Generate Trivy summary (amd64)
-        id: trivy_summary
-        if: success() || failure()
+      - name: Smoke test image (${{ matrix.arch }})
         env:
-          ENFORCE_GATE: ${{ github.event.inputs.enforce_trivy_gate }}
+          IMAGE: ${{ env.IMAGE_NAME }}:${{ steps.build.outputs.version }}-${{ matrix.arch }}
         run: |
-          ARCH=amd64
-          RESULT_FILE="trivy-${ARCH}.json"
-
-          # An unusable scan result is reported separately and never counted as zero findings.
-          invalid_result() {
-            local reason="$1"
-            local summary="❌ Scan result invalid - findings unknown"
-            echo "summary=${summary}" >> "$GITHUB_OUTPUT"
-            echo "status=invalid" >> "$GITHUB_OUTPUT"
-            echo "::warning title=Trivy scan invalid (${ARCH})::${reason}"
-            {
-              echo "### Trivy Scan Results (${ARCH})"
-              echo "${summary}: ${reason}"
-            } >> "$GITHUB_STEP_SUMMARY"
-            if [[ "${ENFORCE_GATE}" == "true" ]]; then
-              exit 1
-            fi
-            exit 0
-          }
-
-          if [[ ! -s "$RESULT_FILE" ]]; then
-            invalid_result "no scan result file was produced"
-          fi
-
-          if ! jq -e '
-            type == "object" and has("SchemaVersion")
-            and ((.Results // []) | type == "array")
-            and all((.Results // [])[]; ((.Vulnerabilities // []) | type == "array"))
-          ' "$RESULT_FILE" > /dev/null 2>&1; then
-            invalid_result "result file is not a valid Trivy JSON report"
-          fi
-
-          CRITICAL=$(jq '[.Results[]?.Vulnerabilities[]? | select(.Severity == "CRITICAL")] | length' "$RESULT_FILE")
-          HIGH=$(jq '[.Results[]?.Vulnerabilities[]? | select(.Severity == "HIGH")] | length' "$RESULT_FILE")
-
-          if (( CRITICAL == 0 && HIGH == 0 )); then
-            SUMMARY="✅ No HIGH/CRITICAL vulnerabilities found"
-          else
-            SUMMARY="⚠️ ${CRITICAL} CRITICAL, ${HIGH} HIGH vulnerabilities"
-          fi
-
-          echo "summary=$SUMMARY" >> "$GITHUB_OUTPUT"
-          {
-            echo "status=ok"
-            echo "critical=${CRITICAL}"
-            echo "high=${HIGH}"
-          } >> "$GITHUB_OUTPUT"
-          echo "$SUMMARY"
-
-          # Also output table to logs for visibility
-          echo "### Trivy Scan Results (${ARCH})" >> "$GITHUB_STEP_SUMMARY"
-          if (( CRITICAL > 0 || HIGH > 0 )); then
-            echo '```' >> "$GITHUB_STEP_SUMMARY"
-            jq -r '[.Results[]?.Vulnerabilities[]? | select(.Severity == "CRITICAL" or .Severity == "HIGH")] | .[:20][] | "\(.Severity)\t\(.VulnerabilityID)\t\(.PkgName)\t\(.InstalledVersion)"' "$RESULT_FILE" >> "$GITHUB_STEP_SUMMARY"
-            echo '```' >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-      - name: Upload Trivy findings (amd64)
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: trivy-findings-amd64
-          path: trivy-amd64.json
-          retention-days: 90
-          if-no-files-found: warn
-
-      - name: Smoke test amd64 image
-        run: |
-          VERSION="${{ steps.build.outputs.version }}"
-          IMAGE="${IMAGE_NAME}:${VERSION}-amd64"
           echo "Running filesystem smoke test for $IMAGE..."
 
           # Run as one-shot with entrypoint override — pure filesystem validation.
@@ -328,125 +255,12 @@ jobs:
             echo "Smoke test passed!"
           '
 
-      - name: Push amd64 image
-        id: push
-        if: github.event.inputs.push != 'false'
-        run: |
-          VERSION="${{ steps.build.outputs.version }}"
-          PUSH_LOG="$(mktemp)"
-          trap 'rm -f "${PUSH_LOG}"' EXIT
-          docker push "${IMAGE_NAME}:${VERSION}-amd64" | tee "${PUSH_LOG}"
-          # create-manifest pins this digest, so a concurrent push of the same arch tag cannot end up in the manifest.
-          DIGEST="$(grep -oE 'digest: sha256:[0-9a-f]{64}' "${PUSH_LOG}" | tail -n 1 | cut -d' ' -f2)"
-          if [[ -z "${DIGEST}" ]]; then
-            echo "Could not read the pushed digest from docker push output" >&2
-            exit 1
-          fi
-          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
-
-  build-arm64:
-    name: Build arm64 image
-    runs-on: ubuntu-24.04-arm  # Native arm64 runner - no QEMU emulation needed
-    # Backstop only — see the note on build-amd64.
-    timeout-minutes: 75
-    outputs:
-      version: ${{ steps.build.outputs.version }}
-      trivy_summary: ${{ steps.trivy_summary.outputs.summary }}
-      trivy_status: ${{ steps.trivy_summary.outputs.status }}
-      trivy_critical: ${{ steps.trivy_summary.outputs.critical }}
-      trivy_high: ${{ steps.trivy_summary.outputs.high }}
-      image_digest: ${{ steps.push.outputs.digest }}
-      image_id: ${{ steps.image_id.outputs.id }}
-    permissions:
-      contents: read
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-
-      # No QEMU needed - running natively on arm64
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4.0.0
-        with:
-          driver-opts: |
-            network=host
-
-      - name: Log in to Docker Hub
-        if: github.event.inputs.push != 'false'
-        uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-
-      - name: Build arm64 image
-        id: build
-        env:
-          IMAGE_NAME: ${{ env.IMAGE_NAME }}
-          PUSH: 'false'
-          PLATFORMS: linux/arm64
-          VERSION: ${{ github.event.inputs.version }}
-          INPUT_VERSION: ${{ github.event.inputs.version }}
-          UNIFI_OS_URL_ARM64: ${{ github.event.inputs.url_arm64 }}
-        run: |
-          # BUILD_DATE follows the commit date, not wall-clock time. The image digest
-          # is still not guaranteed to be identical across rebuilds (base layers, packages).
-          BUILD_DATE="$(git -C "$GITHUB_WORKSPACE" log -1 --format=%cI)"
-          export BUILD_DATE
-          echo "Using BUILD_DATE=${BUILD_DATE}"
-
-          bash ./docker/build.sh
-
-          VERSION="$(
-            docker images --format '{{.Tag}}' "$IMAGE_NAME" \
-              | sed -nE 's/^([0-9]+(\.[0-9]+){2,3})(-(amd64|arm64))?$/\1/p' \
-              | sort -V \
-              | tail -1
-          )"
-
-          if [[ -z "${VERSION:-}" ]]; then
-            echo "Failed to resolve built image version from local tags" >&2
-            docker images "$IMAGE_NAME" >&2 || true
-            exit 1
-          fi
-
-          EXPECTED_VERSION="${INPUT_VERSION}"
-          if [[ -n "$EXPECTED_VERSION" && "$VERSION" != "$EXPECTED_VERSION" ]]; then
-            echo "Resolved image version ($VERSION) does not match requested version ($EXPECTED_VERSION)" >&2
-            exit 1
-          fi
-
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "Built version: ${VERSION}"
-
-      - name: Upload failure artifacts (arm64)
-        if: failure()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: failure-artifacts-arm64
-          path: /tmp/uos-build-*/failure-*
-          retention-days: 90
-          if-no-files-found: ignore
-
-      - name: Record image ID (arm64)
-        id: image_id
-        env:
-          IMAGE_REF: ${{ env.IMAGE_NAME }}:${{ steps.build.outputs.version }}-arm64
-        run: |
-          # Metadata only: the release job maps the Trivy report to this exact image. A failure must not block the build.
-          if IMAGE_ID="$(docker image inspect --format '{{.Id}}' "$IMAGE_REF")"; then
-            echo "id=${IMAGE_ID}" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning title=Image ID unavailable (arm64)::the Trivy report cannot be published as a release asset"
-          fi
-
-      - name: Trivy vulnerability scan (arm64)
+      - name: Trivy vulnerability scan (${{ matrix.arch }})
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: '${{ env.IMAGE_NAME }}:${{ steps.build.outputs.version }}-arm64'
+          image-ref: '${{ env.IMAGE_NAME }}:${{ steps.build.outputs.version }}-${{ matrix.arch }}'
           format: 'json'
-          output: 'trivy-arm64.json'
+          output: 'trivy-${{ matrix.arch }}.json'
           exit-code: ${{ github.event.inputs.enforce_trivy_gate == 'true' && '1' || '0' }}
           ignore-unfixed: true
           vuln-type: 'os,library'
@@ -454,13 +268,13 @@ jobs:
           timeout: '10m'
           trivyignores: '.trivyignore'
 
-      - name: Generate Trivy summary (arm64)
+      - name: Generate Trivy summary (${{ matrix.arch }})
         id: trivy_summary
         if: success() || failure()
         env:
           ENFORCE_GATE: ${{ github.event.inputs.enforce_trivy_gate }}
+          ARCH: ${{ matrix.arch }}
         run: |
-          ARCH=arm64
           RESULT_FILE="trivy-${ARCH}.json"
 
           # An unusable scan result is reported separately and never counted as zero findings.
@@ -519,83 +333,33 @@ jobs:
             echo "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Upload Trivy findings (arm64)
+      - name: Upload Trivy findings (${{ matrix.arch }})
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: trivy-findings-arm64
-          path: trivy-arm64.json
+          name: trivy-findings-${{ matrix.arch }}
+          path: trivy-${{ matrix.arch }}.json
           retention-days: 90
           if-no-files-found: warn
 
-      - name: Smoke test arm64 image
-        run: |
-          VERSION="${{ steps.build.outputs.version }}"
-          IMAGE="${IMAGE_NAME}:${VERSION}-arm64"
-          echo "Running filesystem smoke test for $IMAGE..."
+      - name: Log in to Docker Hub (push)
+        if: github.event.inputs.push != 'false'
+        uses: docker/login-action@4907a6ddec9925e35a0a9e82d7399ccc52663121 # v4.1.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          logout: false
 
-          docker run --rm --entrypoint /bin/sh "$IMAGE" -c '
-            set -e
-
-            echo "=== Basic structure ==="
-            if ! test -x /sbin/init; then
-              echo "/sbin/init: MISSING or not executable" >&2
-              exit 1
-            fi
-            echo "/sbin/init: OK"
-
-            echo "=== Systemd service units ==="
-            UNIT_COUNT=$(find /lib/systemd/system /etc/systemd/system -name "*.service" 2>/dev/null \
-              | grep -ic unifi || true)
-            if [ "$UNIT_COUNT" -eq 0 ]; then
-              echo "No unifi*.service units found" >&2
-              exit 1
-            fi
-            echo "Found $UNIT_COUNT unifi service unit(s): OK"
-
-            echo "=== Java ==="
-            which java 2>/dev/null \
-              || find /usr -name "java" -type f 2>/dev/null | head -1 \
-              || echo "Java not found (informational)"
-
-            echo "=== UniFi directories ==="
-            ls -d /usr/share/*unifi* 2>/dev/null || echo "No /usr/share/*unifi*"
-            ls -d /opt/*unifi* 2>/dev/null || echo "No /opt/*unifi*"
-            ls -d /var/lib/*unifi* 2>/dev/null || echo "No /var/lib/*unifi*"
-
-            echo "=== JAR files (first 5) ==="
-            find /usr /opt /var/lib -name "*.jar" -type f 2>/dev/null | head -5 \
-              || echo "No JAR files"
-
-            echo "=== Diagnostics tool ==="
-            # Version-robust on purpose: only asserts the tool is shipped and still
-            # parses. Actually running it needs a live systemd, which build.sh
-            # Phase 5 (Check 4/5) covers against the freshly built image.
-            if ! test -x /usr/local/bin/diagnostics; then
-              echo "/usr/local/bin/diagnostics: MISSING or not executable" >&2
-              exit 1
-            fi
-            if ! command -v bash >/dev/null 2>&1; then
-              echo "bash is missing - diagnostics cannot run" >&2
-              exit 1
-            fi
-            if ! bash -n /usr/local/bin/diagnostics; then
-              echo "diagnostics has a syntax error" >&2
-              exit 1
-            fi
-            echo "diagnostics: present and parses OK"
-
-            echo "Smoke test passed!"
-          '
-
-      - name: Push arm64 image
+      - name: Push ${{ matrix.arch }} image
         id: push
         if: github.event.inputs.push != 'false'
+        env:
+          IMAGE_REF: ${{ env.IMAGE_NAME }}:${{ steps.build.outputs.version }}-${{ matrix.arch }}
         run: |
-          VERSION="${{ steps.build.outputs.version }}"
           PUSH_LOG="$(mktemp)"
           trap 'rm -f "${PUSH_LOG}"' EXIT
-          docker push "${IMAGE_NAME}:${VERSION}-arm64" | tee "${PUSH_LOG}"
+          docker push "${IMAGE_REF}" | tee "${PUSH_LOG}"
           # create-manifest pins this digest, so a concurrent push of the same arch tag cannot end up in the manifest.
           DIGEST="$(grep -oE 'digest: sha256:[0-9a-f]{64}' "${PUSH_LOG}" | tail -n 1 | cut -d' ' -f2)"
           if [[ -z "${DIGEST}" ]]; then
@@ -604,11 +368,80 @@ jobs:
           fi
           echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
 
+      - name: Log out of Docker Hub (push)
+        if: always() && github.event.inputs.push != 'false'
+        run: docker logout "$REGISTRY"
+
+      - name: Record build result (${{ matrix.arch }})
+        env:
+          ARCH: ${{ matrix.arch }}
+          VERSION: ${{ steps.build.outputs.version }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+          IMAGE_ID: ${{ steps.image_id.outputs.id }}
+          TRIVY_STATUS: ${{ steps.trivy_summary.outputs.status }}
+          TRIVY_CRITICAL: ${{ steps.trivy_summary.outputs.critical }}
+          TRIVY_HIGH: ${{ steps.trivy_summary.outputs.high }}
+        run: |
+          jq -n --arg arch "$ARCH" --arg version "$VERSION" --arg digest "$DIGEST" --arg image_id "$IMAGE_ID" \
+            --arg trivy_status "$TRIVY_STATUS" --arg trivy_critical "$TRIVY_CRITICAL" --arg trivy_high "$TRIVY_HIGH" \
+            '$ARGS.named' > "build-result-${ARCH}.json"
+
+      - name: Upload build result (${{ matrix.arch }})
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: build-result-${{ matrix.arch }}
+          path: build-result-${{ matrix.arch }}.json
+          # At least the 30-day rerun window, so a rerun of a downstream job still finds it.
+          retention-days: 30
+          if-no-files-found: error
+
+  build-results:
+    name: Join build results
+    needs: [build]
+    if: always() && needs.build.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.results.outputs.version }}
+      image_digest_amd64: ${{ steps.results.outputs.image_digest_amd64 }}
+      image_digest_arm64: ${{ steps.results.outputs.image_digest_arm64 }}
+      image_id_amd64: ${{ steps.results.outputs.image_id_amd64 }}
+      image_id_arm64: ${{ steps.results.outputs.image_id_arm64 }}
+      trivy_status_amd64: ${{ steps.results.outputs.trivy_status_amd64 }}
+      trivy_status_arm64: ${{ steps.results.outputs.trivy_status_arm64 }}
+      trivy_critical_amd64: ${{ steps.results.outputs.trivy_critical_amd64 }}
+      trivy_critical_arm64: ${{ steps.results.outputs.trivy_critical_arm64 }}
+      trivy_high_amd64: ${{ steps.results.outputs.trivy_high_amd64 }}
+      trivy_high_arm64: ${{ steps.results.outputs.trivy_high_arm64 }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts/build-results.js
+          sparse-checkout-cone-mode: false
+
+      - name: Download build results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: build-result-*
+          path: build-results
+          merge-multiple: true
+
+      - name: Validate and join build results
+        id: results
+        env:
+          PUSHED: ${{ github.event.inputs.push != 'false' }}
+        run: node .github/scripts/build-results.js build-results
+
   create-manifest:
     name: Create multi-arch manifest
     timeout-minutes: 30
-    needs: [build-amd64, build-arm64]
-    if: always() && needs.build-amd64.result == 'success' && needs.build-arm64.result == 'success' && github.event.inputs.push != 'false'
+    needs: [build-results]
+    if: always() && needs.build-results.result == 'success' && github.event.inputs.push != 'false'
     # Shared with create-release and prune-registry: Docker Hub tags must not be written by two runs at once.
     concurrency:
       group: docker-hub-publish
@@ -644,17 +477,16 @@ jobs:
           INPUT_PROMOTE_LATEST: ${{ github.event.inputs.promote_latest }}
           INPUT_DEV_IMAGE: ${{ github.event.inputs.dev_image }}
           FORCE_RETAG: ${{ github.event.inputs.force_retag }}
-          AMD_DIGEST: ${{ needs.build-amd64.outputs.image_digest }}
-          ARM_DIGEST: ${{ needs.build-arm64.outputs.image_digest }}
+          AMD_DIGEST: ${{ needs.build-results.outputs.image_digest_amd64 }}
+          ARM_DIGEST: ${{ needs.build-results.outputs.image_digest_arm64 }}
+          BUILT_VERSION: ${{ needs.build-results.outputs.version }}
         run: |
           # INPUT_* are set via env (not inline expressions) to prevent shell
           # injection — GitHub expands expressions textually before the shell runs.
           # shellcheck source=docker/lib/registry-version.sh
           source "${GITHUB_WORKSPACE}/docker/lib/registry-version.sh"
 
-          AMD_VERSION="${{ needs.build-amd64.outputs.version }}"
-          ARM_VERSION="${{ needs.build-arm64.outputs.version }}"
-          VERSION="$AMD_VERSION"
+          VERSION="${BUILT_VERSION}"
           REQUESTED_VERSION="${INPUT_VERSION}"
           PROMOTE_LATEST_INPUT="${INPUT_PROMOTE_LATEST}"
           DEV_IMAGE="${INPUT_DEV_IMAGE:-false}"
@@ -673,16 +505,9 @@ jobs:
             exit 1
           }
 
-          if [[ -z "$AMD_VERSION" ]]; then
-            echo "Missing amd64 version output"
-            exit 1
-          fi
-
-          # arm64 version must match amd64 — the job-level if: already guarantees
-          # both build jobs succeeded, but the version values could still diverge
-          # if upstream published different versions per arch (should never happen).
-          if [[ "$ARM_VERSION" != "$AMD_VERSION" ]]; then
-            echo "Version mismatch between architectures: amd64=$AMD_VERSION arm64=$ARM_VERSION" >&2
+          # build-results already rejected a missing or diverging version across architectures.
+          if [[ -z "$VERSION" ]]; then
+            echo "Missing version output from build-results" >&2
             exit 1
           fi
 
@@ -819,8 +644,8 @@ jobs:
   create-release:
     name: Create GitHub Release
     timeout-minutes: 15
-    needs: [build-amd64, build-arm64, create-manifest]
-    if: always() && needs.build-amd64.result == 'success' && needs.build-arm64.result == 'success' && needs.create-manifest.result == 'success' && github.event.inputs.push != 'false' && github.event.inputs.dev_image != 'true'
+    needs: [build-results, create-manifest]
+    if: always() && needs.build-results.result == 'success' && needs.create-manifest.result == 'success' && github.event.inputs.push != 'false' && github.event.inputs.dev_image != 'true'
     concurrency:
       group: docker-hub-publish
       cancel-in-progress: false
@@ -845,18 +670,18 @@ jobs:
       - name: Publish GitHub Release (draft first)
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
-          VERSION: ${{ needs.build-amd64.outputs.version }}
+          VERSION: ${{ needs.build-results.outputs.version }}
           PROMOTE_LATEST: ${{ needs.create-manifest.outputs.promote_latest }}
-          TRIVY_AMD64_STATUS: ${{ needs.build-amd64.outputs.trivy_status }}
-          TRIVY_AMD64_CRITICAL: ${{ needs.build-amd64.outputs.trivy_critical }}
-          TRIVY_AMD64_HIGH: ${{ needs.build-amd64.outputs.trivy_high }}
-          TRIVY_ARM64_STATUS: ${{ needs.build-arm64.outputs.trivy_status }}
-          TRIVY_ARM64_CRITICAL: ${{ needs.build-arm64.outputs.trivy_critical }}
-          TRIVY_ARM64_HIGH: ${{ needs.build-arm64.outputs.trivy_high }}
-          IMAGE_ID_AMD64: ${{ needs.build-amd64.outputs.image_id }}
-          IMAGE_ID_ARM64: ${{ needs.build-arm64.outputs.image_id }}
-          IMAGE_DIGEST_AMD64: ${{ needs.build-amd64.outputs.image_digest }}
-          IMAGE_DIGEST_ARM64: ${{ needs.build-arm64.outputs.image_digest }}
+          TRIVY_AMD64_STATUS: ${{ needs.build-results.outputs.trivy_status_amd64 }}
+          TRIVY_AMD64_CRITICAL: ${{ needs.build-results.outputs.trivy_critical_amd64 }}
+          TRIVY_AMD64_HIGH: ${{ needs.build-results.outputs.trivy_high_amd64 }}
+          TRIVY_ARM64_STATUS: ${{ needs.build-results.outputs.trivy_status_arm64 }}
+          TRIVY_ARM64_CRITICAL: ${{ needs.build-results.outputs.trivy_critical_arm64 }}
+          TRIVY_ARM64_HIGH: ${{ needs.build-results.outputs.trivy_high_arm64 }}
+          IMAGE_ID_AMD64: ${{ needs.build-results.outputs.image_id_amd64 }}
+          IMAGE_ID_ARM64: ${{ needs.build-results.outputs.image_id_arm64 }}
+          IMAGE_DIGEST_AMD64: ${{ needs.build-results.outputs.image_digest_amd64 }}
+          IMAGE_DIGEST_ARM64: ${{ needs.build-results.outputs.image_digest_arm64 }}
           FORCE_RETAG: ${{ github.event.inputs.force_retag }}
         with:
           # Prefer a dedicated PAT/fine-grained token when available. Creating
@@ -1125,7 +950,7 @@ jobs:
     name: Clean up Docker Hub (post-release)
     # Own job so a slow or failing prune can neither delay nor block the release.
     timeout-minutes: 20
-    needs: [build-amd64, build-arm64, create-manifest, create-release]
+    needs: [build-results, create-manifest, create-release]
     if: always() && needs.create-manifest.result == 'success' && github.event.inputs.push != 'false' && (needs.create-release.result == 'success' || (github.event.inputs.dev_image == 'true' && needs.create-release.result == 'skipped'))
     # Same group as the publish jobs: a prune never overlaps a manifest push or another prune.
     concurrency:
@@ -1140,9 +965,9 @@ jobs:
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-          VERSION: ${{ needs.build-amd64.outputs.version }}
-          AMD_DIGEST: ${{ needs.build-amd64.outputs.image_digest }}
-          ARM_DIGEST: ${{ needs.build-arm64.outputs.image_digest }}
+          VERSION: ${{ needs.build-results.outputs.version }}
+          AMD_DIGEST: ${{ needs.build-results.outputs.image_digest_amd64 }}
+          ARM_DIGEST: ${{ needs.build-results.outputs.image_digest_arm64 }}
           DEV_IMAGE: ${{ needs.create-manifest.outputs.dev_image }}
         run: |
           fail() { echo "$*" >&2; exit 1; }

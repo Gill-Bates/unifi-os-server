@@ -1,5 +1,5 @@
 # .github/workflows/ci.yml — Run existing regression suites; related: docker-build.yml.
-name: CI
+name: Regression Tests
 run-name: ci-${{ github.run_number }}
 
 on:
@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   regression:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     defaults:
       run:
