@@ -274,8 +274,22 @@ chk "rabbitmq crash signature: Erlang hint shown" has "RabbitMQ/Erlang crash"
 fx_new; rm -r "${FX:?}/usr/lib/postgresql/16"; run_diag
 chk "no PostgreSQL binary: not-determinable warning in services and databases section" parsed 0 2
 chk "no PostgreSQL binary: no database rows" lacks "ulp-go-syslog"
-fx_new; mkdir -p "$FX/usr/lib/postgresql/14/bin"; : > "$FX/usr/lib/postgresql/14/bin/postgres"; chmod +x "$FX/usr/lib/postgresql/14/bin/postgres"; run_diag
-chk "two PostgreSQL majors: not determinable (two warnings)" parsed 0 2
+add_pg_bin() { mkdir -p "$FX/usr/lib/postgresql/$1/bin"; : > "$FX/usr/lib/postgresql/$1/bin/postgres"; chmod +x "$FX/usr/lib/postgresql/$1/bin/postgres"; }
+add_pg_conf() { mkdir -p "$FX/etc/postgresql/$1/main"; : > "$FX/etc/postgresql/$1/main/postgresql.conf"; }
+chk "PostgreSQL major selection is identical in entrypoint and diagnostics" bash -c \
+    "diff <(sed -n '/^select_pg_major() {\$/,/^}\$/p' '$REPO/docker/uos-entrypoint.sh') <(sed -n '/^select_pg_major() {\$/,/^}\$/p' '$DUT') && grep -q '^select_pg_major() {' '$DUT'"
+fx_new; add_pg_bin 14; run_diag
+chk "PostgreSQL 14 and 16 installed, existing 16 cluster: 16 is used, healthy" parsed 0 0
+fx_new; add_pg_bin 14; rm -r "${FX:?}/var/lib/postgresql/16"; mkdir -p "$FX/var/lib/postgresql/14/main"; echo 14 > "$FX/var/lib/postgresql/14/main/PG_VERSION"
+set_unit postgresql@14-main; rm "$FX/units/postgresql@16-main"; run_diag
+chk "PostgreSQL 14 and 16 installed, existing 14 cluster: 14 is kept, healthy" parsed 0 0
+fx_new; rm -r "${FX:?}/var/lib/postgresql/16"; mkdir -p "$FX/var/lib/postgresql/14/main"; echo 14 > "$FX/var/lib/postgresql/14/main/PG_VERSION"; run_diag
+chk "existing 14 cluster but only 16 installed: not determinable, upgrade hint" has "upgrade manually"
+fx_new; add_pg_bin 14; rm "$FX/var/lib/postgresql/16/main/PG_VERSION"; add_pg_conf 14; add_pg_conf 16
+printf '# comment\n\ndisabled\n' > "$FX/etc/postgresql/14/main/start.conf"; run_diag
+chk "PostgreSQL 14 and 16 installed, fresh volume: the auto-start cluster 16 is used" has "${FX}/var/lib/postgresql/16/main/PG_VERSION missing"
+fx_new; add_pg_bin 14; rm "$FX/var/lib/postgresql/16/main/PG_VERSION"; run_diag
+chk "PostgreSQL 14 and 16 installed, fresh volume, no configured cluster: not determinable (two warnings)" parsed 0 2
 fx_new; mv "$FX/usr/lib/postgresql/16" "$FX/usr/lib/postgresql/17"; mkdir -p "$FX/var/lib/postgresql/17/main"; echo 17 > "$FX/var/lib/postgresql/17/main/PG_VERSION"
 set_unit postgresql@17-main; rm "$FX/units/postgresql@16-main"; run_diag
 chk "PostgreSQL major 17 is followed (no fixed 14/16): exit 0" rc_is 0

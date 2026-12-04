@@ -252,34 +252,69 @@ done
 # then let systemd handle the services normally.
 # -----------------------------------------------------------------------------
 
-# Resolve the single installed PostgreSQL major from the binaries, so the paths follow
-# the extracted image. Never touches data; refuses a cluster of another major.
-detect_pg_major() {
-    local -a majors=()
-    local d
-    for d in /usr/lib/postgresql/*/bin/postgres; do
-        [ -x "$d" ] || continue
-        d="${d#/usr/lib/postgresql/}"
-        majors+=("${d%%/*}")
+# Images can ship several PostgreSQL majors (e.g. 14 and 16). An existing cluster wins so
+# data is never started with another major; a fresh volume uses the cluster the image configures.
+# Kept identical to diagnostics.sh (checked by tests/diagnostics-regression.sh).
+select_pg_major() {
+    local root="$1" path major start
+    local -a installed=() clusters=() usable=() configured=()
+    for path in "$root"/usr/lib/postgresql/*/bin/postgres; do
+        [ -x "$path" ] || continue
+        path="${path#"$root"/usr/lib/postgresql/}"
+        installed+=("${path%%/*}")
     done
-    if [ "${#majors[@]}" -ne 1 ]; then
-        log_error "Expected exactly one installed PostgreSQL major, found ${#majors[@]}: ${majors[*]:-none}"
+    for path in "$root"/var/lib/postgresql/*/main/PG_VERSION; do
+        [ -f "$path" ] || continue
+        major="${path#"$root"/var/lib/postgresql/}"
+        major="${major%%/*}"
+        if [ "$(tr -d '[:space:]' < "$path")" != "$major" ]; then
+            printf '%s\n' "PG_VERSION in ${path%/PG_VERSION} does not match its directory major $major"
+            return 1
+        fi
+        clusters+=("$major")
+        if [ -x "$root/usr/lib/postgresql/$major/bin/postgres" ]; then
+            usable+=("$major")
+        fi
+    done
+    if [ "${#clusters[@]}" -gt 0 ]; then
+        if [ "${#usable[@]}" -eq 1 ]; then
+            printf '%s\n' "${usable[0]}"
+            return 0
+        fi
+        if [ "${#usable[@]}" -eq 0 ]; then
+            printf '%s\n' "Existing PostgreSQL cluster(s) ${clusters[*]} but installed binaries are ${installed[*]:-none}; upgrade manually (pg_upgrade or dump/restore) first"
+        else
+            printf '%s\n' "Several PostgreSQL clusters with installed binaries (${usable[*]}); remove the unused one"
+        fi
         return 1
     fi
-    local major="${majors[0]}" cluster found
-    if [ ! -f "/var/lib/postgresql/$major/main/PG_VERSION" ]; then
-        for cluster in /var/lib/postgresql/*/main/PG_VERSION; do
-            [ -f "$cluster" ] || continue
-            found="$(tr -d '[:space:]' < "$cluster")"
-            log_error "Existing PostgreSQL $found cluster in ${cluster%/PG_VERSION}, but installed binaries are version $major."
-            log_error "Not creating a new cluster or touching data. Upgrade manually (pg_upgrade or dump/restore) first."
-            return 1
-        done
+    if [ "${#installed[@]}" -eq 1 ]; then
+        printf '%s\n' "${installed[0]}"
+        return 0
     fi
-    printf '%s\n' "$major"
+    # Debian's postgresql-common starts every cluster under /etc/postgresql whose start.conf is auto.
+    for major in ${installed[@]+"${installed[@]}"}; do
+        [ -f "$root/etc/postgresql/$major/main/postgresql.conf" ] || continue
+        start="auto"
+        if [ -f "$root/etc/postgresql/$major/main/start.conf" ]; then
+            start="$(sed -n '/^[[:space:]]*#/d; /^[[:space:]]*$/d; s/^[[:space:]]*\([a-z]*\).*/\1/p; q' \
+                "$root/etc/postgresql/$major/main/start.conf")"
+        fi
+        if [ "$start" = "auto" ]; then
+            configured+=("$major")
+        fi
+    done
+    if [ "${#configured[@]}" -eq 1 ]; then
+        printf '%s\n' "${configured[0]}"
+        return 0
+    fi
+    printf '%s\n' "Cannot choose a PostgreSQL major: installed ${installed[*]:-none}, auto-start clusters in /etc/postgresql ${configured[*]:-none}"
+    return 1
 }
 
-if ! PG_MAJOR="$(detect_pg_major)"; then
+if ! PG_MAJOR="$(select_pg_major "")"; then
+    log_error "$PG_MAJOR"
+    log_error "Not creating a new cluster or touching data."
     exit 1
 fi
 PG_DATA="/var/lib/postgresql/${PG_MAJOR}/main"
@@ -489,7 +524,7 @@ preseed_postgres() {
 # If new DBs are added to the list above, increment this version.
 # Marker lives in pg_data so it stays in sync with actual PostgreSQL state.
 #
-# A major-version change is refused by detect_pg_major when an old cluster exists;
+# A major-version change is refused by select_pg_major when an old cluster exists;
 # only a volume without any cluster is initialized fresh. Bump the marker on db_configs changes.
 PRESEED_MARKER_VERSION="2"
 PRESEED_MARKER="${PG_DATA}/.uos_postgres_preseeded_v${PRESEED_MARKER_VERSION}"

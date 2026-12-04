@@ -489,30 +489,75 @@ diagnose_unifi_services() {
     render_table "UniFi Services"
 }
 
-# Same rule as detect_pg_major in uos-entrypoint.sh (exactly one installed major);
-# not sourced because the entrypoint runs its startup logic on load.
-detect_pg_major() {
-    local -a majors=()
-    local d
-    for d in "${ROOT_PREFIX}"/usr/lib/postgresql/*/bin/postgres; do
-        [ -x "$d" ] || continue
-        d="${d#"${ROOT_PREFIX}"/usr/lib/postgresql/}"
-        majors+=("${d%%/*}")
+# Same selection as select_pg_major in uos-entrypoint.sh, kept identical (checked by
+# tests/diagnostics-regression.sh); not sourced because the entrypoint runs startup logic on load.
+select_pg_major() {
+    local root="$1" path major start
+    local -a installed=() clusters=() usable=() configured=()
+    for path in "$root"/usr/lib/postgresql/*/bin/postgres; do
+        [ -x "$path" ] || continue
+        path="${path#"$root"/usr/lib/postgresql/}"
+        installed+=("${path%%/*}")
     done
-    [ "${#majors[@]}" -eq 1 ] || return 1
-    printf '%s\n' "${majors[0]}"
+    for path in "$root"/var/lib/postgresql/*/main/PG_VERSION; do
+        [ -f "$path" ] || continue
+        major="${path#"$root"/var/lib/postgresql/}"
+        major="${major%%/*}"
+        if [ "$(tr -d '[:space:]' < "$path")" != "$major" ]; then
+            printf '%s\n' "PG_VERSION in ${path%/PG_VERSION} does not match its directory major $major"
+            return 1
+        fi
+        clusters+=("$major")
+        if [ -x "$root/usr/lib/postgresql/$major/bin/postgres" ]; then
+            usable+=("$major")
+        fi
+    done
+    if [ "${#clusters[@]}" -gt 0 ]; then
+        if [ "${#usable[@]}" -eq 1 ]; then
+            printf '%s\n' "${usable[0]}"
+            return 0
+        fi
+        if [ "${#usable[@]}" -eq 0 ]; then
+            printf '%s\n' "Existing PostgreSQL cluster(s) ${clusters[*]} but installed binaries are ${installed[*]:-none}; upgrade manually (pg_upgrade or dump/restore) first"
+        else
+            printf '%s\n' "Several PostgreSQL clusters with installed binaries (${usable[*]}); remove the unused one"
+        fi
+        return 1
+    fi
+    if [ "${#installed[@]}" -eq 1 ]; then
+        printf '%s\n' "${installed[0]}"
+        return 0
+    fi
+    # Debian's postgresql-common starts every cluster under /etc/postgresql whose start.conf is auto.
+    for major in ${installed[@]+"${installed[@]}"}; do
+        [ -f "$root/etc/postgresql/$major/main/postgresql.conf" ] || continue
+        start="auto"
+        if [ -f "$root/etc/postgresql/$major/main/start.conf" ]; then
+            start="$(sed -n '/^[[:space:]]*#/d; /^[[:space:]]*$/d; s/^[[:space:]]*\([a-z]*\).*/\1/p; q' \
+                "$root/etc/postgresql/$major/main/start.conf")"
+        fi
+        if [ "$start" = "auto" ]; then
+            configured+=("$major")
+        fi
+    done
+    if [ "${#configured[@]}" -eq 1 ]; then
+        printf '%s\n' "${configured[0]}"
+        return 0
+    fi
+    printf '%s\n' "Cannot choose a PostgreSQL major: installed ${installed[*]:-none}, auto-start clusters in /etc/postgresql ${configured[*]:-none}"
+    return 1
 }
 
 diagnose_supporting_services() {
     local -a services=()
     _CAT="Supporting Services"
 
-    if PG_MAJOR="$(detect_pg_major)"; then
+    if PG_MAJOR="$(select_pg_major "$ROOT_PREFIX")"; then
         PG_UNIT="postgresql@${PG_MAJOR}-main"
         services+=("${PG_UNIT}:PostgreSQL:required")
     else
+        row_warn "PostgreSQL" "version not determinable (${PG_MAJOR}) — checks skipped"
         PG_MAJOR=""
-        row_warn "PostgreSQL" "version not determinable (expected exactly one /usr/lib/postgresql/<major>/bin/postgres) — checks skipped"
     fi
     services+=(
         "mongodb:MongoDB:required"
