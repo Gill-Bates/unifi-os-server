@@ -18,7 +18,7 @@
 set -uo pipefail
 
 # ---------------------------------------------------------------------------
-# Colors — $'...' so they work as both format strings and %s arguments (F5)
+# Colors — $'...' so they work as both format strings and %s arguments
 # ---------------------------------------------------------------------------
 R=$'\033[0m';     BOLD=$'\033[1m';  DIM=$'\033[2m'
 BLUE=$'\033[38;5;33m';  CYAN=$'\033[38;5;45m';  GREEN=$'\033[38;5;35m'
@@ -115,8 +115,6 @@ render_table() {
         local status lbl note icon color
         # Field 2 is the category; it is not rendered in the table.
         IFS='|' read -r status _ lbl note <<< "$row"
-        # F6: strip multibyte chars from note before measuring — use ASCII-only
-        # display values to avoid printf width miscalculation.
         local note_display
         note_display="$(printf '%s' "$note" | LC_ALL=C sed \
             's/[>=]/>/g; s/--/-/g')" 2>/dev/null || note_display="$note"
@@ -164,8 +162,8 @@ analyze_journal() {
     [ -z "$log" ] && { detail_line "No journal data for ${svc}."; return; }
 
     detail_line "Last journal entries:"
-    # F1 fix: process substitution keeps the while loop in the main shell,
-    # so log_line appends to DETAIL_LINES in the correct process context.
+    # Process substitution keeps the loop in the main shell, so log_line
+    # can append to DETAIL_LINES.
     while IFS= read -r line; do
         log_line "$line"
     done < <(printf '%s\n' "$log" | tail -15)
@@ -208,8 +206,7 @@ analyze_journal() {
     local rc
     rc="$(printf '%s\n' "$log" | grep -oE 'restart counter is at [0-9]+' \
         | grep -oE '[0-9]+' | tail -1 || true)"
-    # F7: tail exits 0 on empty input, so || echo '?' never fires.
-    # Use parameter expansion default instead.
+    # tail exits 0 on empty input, so an '|| echo' fallback would never fire.
     rc="${rc:-}"
     if [ -n "$rc" ] && [ "$rc" -ge 5 ]; then
         hint_line "Crash loop: service has restarted ${rc} times."
@@ -656,7 +653,7 @@ else
         | grep -v 'unifi\[.*\]: init-uos complete' \
         || true)"
 
-    # F1 fix: || true suppresses exitcode 1 on zero matches without adding "0\n0"
+    # '|| true' (not '|| echo 0') keeps grep -c from printing a second 0 on no match.
     SYS_ERROR_COUNT="$(printf '%s\n' "$SYS_ERRORS" | grep -c '[^[:space:]]' || true)"
 
     if [ "${SYS_ERROR_COUNT:-0}" -eq 0 ]; then
@@ -681,7 +678,7 @@ else
         fi
 
         printf '\n'
-        # Crash-loop: F4 fix — extract unit via awk, not grep -P
+        # Crash-loop: extract the unit with awk, without grep -P.
         if printf '%s\n' "$SYS_ERRORS" | grep -q "restart counter is at"; then
             LOOP_SVCS="$(printf '%s\n' "$SYS_ERRORS" \
                 | grep "restart counter is at" \
@@ -694,8 +691,7 @@ else
                 LOOP_N="$(printf '%s\n' "$SYS_ERRORS" | grep -F "$ls" \
                     | grep -oE 'restart counter is at [0-9]+' \
                     | grep -oE '[0-9]+' | tail -1 || true)"
-                # F7: tail exits 0 on empty input so || echo '?' never fires;
-                # use parameter expansion default instead.
+                # tail exits 0 on empty input, so an '|| echo' fallback would never fire.
                 LOOP_N="${LOOP_N:-?}"
                 printf "  %s   💡 Crash loop: %s has restarted %sx%s\n" "$CYAN" "$ls" "$LOOP_N" "$R"
             done

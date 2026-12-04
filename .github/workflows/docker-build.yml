@@ -557,11 +557,10 @@ jobs:
 
   create-manifest:
     name: Create multi-arch manifest
-    # Paginates the Hub tag list; every curl is individually capped at 30s.
     timeout-minutes: 30
     needs: [build-amd64, build-arm64]
     if: always() && needs.build-amd64.result == 'success' && needs.build-arm64.result == 'success' && github.event.inputs.push != 'false'
-    # Shared with create-release: Docker Hub tags and pruning must not run in two branches at once.
+    # Shared with create-release and prune-registry: Docker Hub tags must not be written by two runs at once.
     concurrency:
       group: docker-hub-publish
       cancel-in-progress: false
@@ -589,38 +588,15 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Acquire Docker Hub API token
-        id: hubtoken
-        env:
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_TOKEN }}
-        run: |
-          LOGIN_PAYLOAD="$(
-            jq -nc \
-              --arg username "$DOCKERHUB_USERNAME" \
-              --arg password "$DOCKERHUB_PASSWORD" \
-              '{username: $username, password: $password}'
-          )"
-
-          LOGIN_RESPONSE=$(curl -fsSL --connect-timeout 10 --max-time 30 -X POST \
-            -H "Content-Type: application/json" \
-            -d "${LOGIN_PAYLOAD}" \
-            https://hub.docker.com/v2/users/login/)
-          TOKEN=$(echo "${LOGIN_RESPONSE}" | jq -r '.token // empty')
-          if [[ -z "${TOKEN}" ]]; then
-            echo "Failed to obtain Docker Hub API token" >&2
-            exit 1
-          fi
-          # Mask so the token never appears in logs, then expose to later steps.
-          echo "::add-mask::${TOKEN}"
-          echo "token=${TOKEN}" >> "$GITHUB_OUTPUT"
-
       - name: Create and push manifest
         id: manifest
         env:
           INPUT_VERSION: ${{ github.event.inputs.version }}
           INPUT_PROMOTE_LATEST: ${{ github.event.inputs.promote_latest }}
           INPUT_DEV_IMAGE: ${{ github.event.inputs.dev_image }}
+          FORCE_RETAG: ${{ github.event.inputs.force_retag }}
+          AMD_DIGEST: ${{ needs.build-amd64.outputs.image_digest }}
+          ARM_DIGEST: ${{ needs.build-arm64.outputs.image_digest }}
         run: |
           # INPUT_* are set via env (not inline expressions) to prevent shell
           # injection — GitHub expands expressions textually before the shell runs.
@@ -661,23 +637,22 @@ jobs:
             exit 1
           fi
 
-          # Verify both arch images are available — the needs-guard guarantees
-          # both build jobs succeeded, but a Hub-side race or a concurrent delete
-          # could still leave one tag missing. Publishing a "multi-arch" manifest
-          # with a single platform would silently misrepresent the release.
+          # Pin the digests this run pushed: the arch tags are written outside the
+          # publish group, so a tag may have been overwritten by another run since.
           IMAGES=()
-          if docker manifest inspect "${IMAGE_NAME}:${VERSION}-amd64" > /dev/null 2>&1; then
-            IMAGES+=("${IMAGE_NAME}:${VERSION}-amd64")
-          fi
-          if docker manifest inspect "${IMAGE_NAME}:${VERSION}-arm64" > /dev/null 2>&1; then
-            IMAGES+=("${IMAGE_NAME}:${VERSION}-arm64")
-          fi
-
-          if (( ${#IMAGES[@]} != 2 )); then
-            echo "Expected 2 arch images on Hub, found ${#IMAGES[@]}: ${IMAGES[*]:-none}" >&2
-            echo "This may indicate a Hub inconsistency or a concurrent tag deletion." >&2
-            exit 1
-          fi
+          for PAIR in "amd64:${AMD_DIGEST}" "arm64:${ARM_DIGEST}"; do
+            ARCH="${PAIR%%:*}"
+            DIGEST="${PAIR#*:}"
+            if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "Missing or invalid ${ARCH} image digest from the build job: '${DIGEST}'" >&2
+              exit 1
+            fi
+            if ! docker manifest inspect "${IMAGE_NAME}@${DIGEST}" > /dev/null 2>&1; then
+              echo "Pushed ${ARCH} image ${DIGEST} is not available on Hub." >&2
+              exit 1
+            fi
+            IMAGES+=("${IMAGE_NAME}@${DIGEST}")
+          done
 
           case "${PROMOTE_LATEST_INPUT:-auto}" in
             true)
@@ -733,17 +708,47 @@ jobs:
           echo "Manifest tag: ${MANIFEST_TAG}"
           echo "Promote latest: ${PROMOTE_LATEST}"
 
-          # docker manifest rm only removes a local manifest-list cache entry,
-          # not the published registry tag. The published tag stays live until
-          # the new manifest is successfully pushed and replaces it.
+          # A published version tag is immutable unless force_retag is set; the same
+          # platform digests make a retry an idempotent success. :dev moves by design.
+          PUSH_PRIMARY=true
+          if [[ "$DEV_IMAGE" != "true" ]]; then
+            INSPECT_ERR="$(mktemp)"
+            trap 'rm -f "${INSPECT_ERR}"' EXIT
+            if EXISTING_RAW="$(docker buildx imagetools inspect --raw "${MANIFEST_TAG}" 2>"${INSPECT_ERR}")"; then
+              EXISTING_DIGESTS="$(jq -r '[.manifests[]? | select(.platform.os != "unknown") | .digest] | sort | .[]' <<< "${EXISTING_RAW}")" || {
+                echo "Existing ${MANIFEST_TAG} could not be parsed; refusing to overwrite it." >&2
+                exit 1
+              }
+              EXPECTED_DIGESTS="$(printf '%s\n%s\n' "$AMD_DIGEST" "$ARM_DIGEST" | sort)"
+              if [[ "$EXISTING_DIGESTS" == "$EXPECTED_DIGESTS" ]]; then
+                echo "${MANIFEST_TAG} already exists with the same platform digests; nothing to push."
+                PUSH_PRIMARY=false
+              elif [[ "${FORCE_RETAG:-false}" == "true" ]]; then
+                echo "::warning::force_retag: replacing ${MANIFEST_TAG} (existing platform digests: ${EXISTING_DIGESTS//$'\n'/ })"
+              else
+                echo "${MANIFEST_TAG} already exists with different platform digests (${EXISTING_DIGESTS//$'\n'/ }); this run built ${AMD_DIGEST} and ${ARM_DIGEST}." >&2
+                echo "Review the published image, then dispatch with force_retag=true to replace it." >&2
+                exit 1
+              fi
+            elif grep -qiE 'not found|manifest unknown|404' "${INSPECT_ERR}"; then
+              echo "${MANIFEST_TAG} does not exist yet."
+            else
+              echo "Could not determine whether ${MANIFEST_TAG} exists:" >&2
+              cat "${INSPECT_ERR}" >&2
+              exit 1
+            fi
+          fi
+
+          # docker manifest rm only clears the local cache, never the published tag.
           docker manifest rm "${MANIFEST_TAG}" >/dev/null 2>&1 || true
           if [[ "$PROMOTE_LATEST" == "true" ]]; then
             docker manifest rm "${IMAGE_NAME}:latest" >/dev/null 2>&1 || true
           fi
 
-          # Create and push primary manifest (:VERSION or :dev)
-          docker manifest create "${MANIFEST_TAG}" "${IMAGES[@]}" --amend
-          docker manifest push "${MANIFEST_TAG}" || { echo "Manifest push failed: ${MANIFEST_TAG}" >&2; exit 1; }
+          if [[ "$PUSH_PRIMARY" == "true" ]]; then
+            docker manifest create "${MANIFEST_TAG}" "${IMAGES[@]}" --amend
+            docker manifest push "${MANIFEST_TAG}" || { echo "Manifest push failed: ${MANIFEST_TAG}" >&2; exit 1; }
+          fi
 
           if [[ "$PROMOTE_LATEST" == "true" ]]; then
             docker manifest create "${IMAGE_NAME}:latest" "${IMAGES[@]}" --amend
@@ -752,7 +757,7 @@ jobs:
             echo "Skipped latest manifest promotion"
           fi
 
-          echo "Pushed manifests:"
+          echo "Published manifests:"
           echo "  ${MANIFEST_TAG}"
           if [[ "$PROMOTE_LATEST" == "true" ]]; then
             echo "  ${IMAGE_NAME}:latest"
@@ -761,222 +766,6 @@ jobs:
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "promote_latest=${PROMOTE_LATEST}" >> "$GITHUB_OUTPUT"
           echo "dev_image=${DEV_IMAGE}" >> "$GITHUB_OUTPUT"
-
-      - name: Delete arch-specific tags from Docker Hub
-        # Cosmetic cleanup — a failure here must not block create-release since
-        # the manifest is already fully published. The stale arch tags will be
-        # cleaned up by the next successful build run.
-        if: steps.manifest.conclusion == 'success' && steps.hubtoken.outputs.token != ''
-        continue-on-error: true
-        env:
-          HUB_TOKEN: ${{ steps.hubtoken.outputs.token }}
-        run: |
-          VERSION="${{ needs.build-amd64.outputs.version }}"
-
-          for ARCH in amd64 arm64; do
-            TAG="${VERSION}-${ARCH}"
-            STATUS=$(curl -s --connect-timeout 10 --max-time 30 -o /dev/null -w "%{http_code}" -X DELETE \
-              -H "Authorization: Bearer ${HUB_TOKEN}" \
-              "https://hub.docker.com/v2/repositories/${IMAGE_NAME}/tags/${TAG}/")
-            if [[ "${STATUS}" == "200" || "${STATUS}" == "204" ]]; then
-              echo "Deleted arch-specific tag: ${TAG}"
-            elif [[ "${STATUS}" == "404" ]]; then
-              echo "Arch tag not found (skipping): ${TAG}"
-            else
-              echo "::warning::Unexpected HTTP ${STATUS} when deleting arch tag ${TAG} — will be cleaned on next run"
-            fi
-          done
-
-      - name: Delete arch-specific tags on manifest failure
-        # If create-manifest fails after the arch images are already on Hub,
-        # clean them up so they don't linger indefinitely. Runs only on failure
-        # so it never interferes with the normal delete step above.
-        #
-        # Trade-off: this prevents "Re-run failed jobs" for the manifest job
-        # alone — the arch tags are gone, so the arch image availability check
-        # would fail again. A full rebuild is required after a manifest failure.
-        # If retry-ability matters more than immediate cleanup, remove this step;
-        # the prune logic in the next successful run will catch orphaned arch tags
-        # (tags matching *-amd64/*-arm64 whose version already has a multi-arch
-        # manifest) on the following build.
-        if: failure() && steps.hubtoken.outputs.token != ''
-        continue-on-error: true
-        env:
-          HUB_TOKEN: ${{ steps.hubtoken.outputs.token }}
-        run: |
-          VERSION="${{ needs.build-amd64.outputs.version }}"
-          [[ -n "$VERSION" ]] || { echo "VERSION empty — skipping arch tag cleanup"; exit 0; }
-
-          echo "::warning::Manifest job failed — attempting to remove orphaned arch tags for ${VERSION}"
-          for ARCH in amd64 arm64; do
-            TAG="${VERSION}-${ARCH}"
-            STATUS=$(curl -s --connect-timeout 10 --max-time 30 -o /dev/null -w "%{http_code}" -X DELETE \
-              -H "Authorization: Bearer ${HUB_TOKEN}" \
-              "https://hub.docker.com/v2/repositories/${IMAGE_NAME}/tags/${TAG}/")
-            echo "DELETE ${TAG}: HTTP ${STATUS}"
-          done
-
-      - name: Prune stale untagged Docker Hub image objects
-        # continue-on-error: manifest and images are already live. A prune failure
-        # (rate limit, Hub API hiccup) must not block create-release — the next
-        # build run will clean up whatever this run missed.
-        if: steps.manifest.conclusion == 'success' && steps.hubtoken.outputs.token != ''
-        continue-on-error: true
-        env:
-          HUB_TOKEN: ${{ steps.hubtoken.outputs.token }}
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-
-          VERSION="${{ needs.build-amd64.outputs.version }}"
-
-          NAMESPACE="${IMAGE_NAME%%/*}"
-          REPO="${IMAGE_NAME#*/}"
-          IMAGES_BASE="https://hub.docker.com/v2/namespaces/${NAMESPACE}/repositories/${REPO}/images"
-
-          # P2.2 fix: use authenticated token — account-based rate limits are
-          # much higher than anonymous/IP-based limits, critical now that we
-          # fetch one manifest per published tag.
-          REGISTRY_TOKEN="$(
-            curl -fsSL --connect-timeout 10 --max-time 30 \
-              -u "${DOCKERHUB_USERNAME}:${DOCKERHUB_TOKEN}" \
-              "https://auth.docker.io/token?service=registry.docker.io&scope=repository:${IMAGE_NAME}:pull" \
-              | jq -r '.token // empty'
-          )"
-
-          if [[ -z "${REGISTRY_TOKEN}" ]]; then
-            echo "Failed to obtain authenticated Docker registry pull token" >&2
-            exit 1
-          fi
-
-          ACCEPT_HEADER='application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json'
-
-          tmpdir="$(mktemp -d)"
-          trap 'rm -rf "${tmpdir}"' EXIT
-          protected="${tmpdir}/protected-digests.txt"
-          : > "${protected}"
-
-          # Protect digests of ALL currently published tags.
-          # Correct error semantics (P1.1 fix):
-          #   404 → tag deleted between enumeration and fetch, skip safely.
-          #   any other error (429, 5xx, timeout) → abort entire prune.
-          #     An incomplete protected-list + running the delete loop is the
-          #     only combination that can corrupt live tags. A skipped prune
-          #     costs nothing — the next run cleans up.
-          collect_protected_digests() {
-            local tag="$1"
-            local manifest_file="${tmpdir}/manifest-${tag//\//-}.json"
-            local response http_status digests_before digests_after
-
-            digests_before="$(wc -l < "${protected}")"
-
-            response="$(
-              curl -sSD - --connect-timeout 10 --max-time 30 \
-                -H "Authorization: Bearer ${REGISTRY_TOKEN}" \
-                -H "Accept: ${ACCEPT_HEADER}" \
-                -o "${manifest_file}" \
-                -w '\n%{http_code}' \
-                "https://registry-1.docker.io/v2/${IMAGE_NAME}/manifests/${tag}" \
-                2>/dev/null
-            )"
-            http_status="$(printf '%s\n' "$response" | tail -n 1)"
-
-            if [[ "$http_status" == "404" ]]; then
-              echo "Tag ${tag}: not found (deleted between enumeration and fetch) — skipping"
-              return 0
-            elif [[ "$http_status" != "200" ]]; then
-              # Any non-404 error means the protected list is incomplete.
-              # Abort the entire prune rather than risk deleting live children.
-              echo "Tag ${tag}: HTTP ${http_status} — protected list incomplete, aborting prune" >&2
-              exit 1
-            fi
-
-            # Index digest from response header
-            printf '%s\n' "$response" \
-              | awk 'BEGIN{IGNORECASE=1} /^docker-content-digest:/ {gsub(/\r/,""); print $2}' \
-              >> "${protected}"
-
-            # Child platform manifest digests from body
-            jq -r '.manifests[]?.digest // empty' "${manifest_file}" 2>/dev/null \
-              >> "${protected}"
-
-            digests_after="$(wc -l < "${protected}")"
-            echo "Protected tag ${tag}: +$((digests_after - digests_before)) digest(s) (${digests_after} total)"
-          }
-
-          # Enumerate all tags in the repository and protect every one.
-          # This is the only correct approach: we cannot know which tags exist
-          # without asking Hub, and pruning child manifests of any live tag
-          # would silently break pulls for that tag on the affected platform.
-          TAGS_URL="https://hub.docker.com/v2/repositories/${NAMESPACE}/${REPO}/tags?page_size=100"
-          while [[ -n "${TAGS_URL}" && "${TAGS_URL}" != "null" ]]; do
-            TAGS_PAGE="$(
-              curl -fsSL --connect-timeout 10 --max-time 30 \
-                -H "Authorization: Bearer ${HUB_TOKEN}" \
-                "${TAGS_URL}"
-            )"
-            while IFS= read -r tag_name; do
-              [[ -n "$tag_name" ]] || continue
-              collect_protected_digests "${tag_name}"
-            done < <(printf '%s\n' "$TAGS_PAGE" | jq -r '.results[].name // empty')
-            TAGS_URL="$(printf '%s\n' "$TAGS_PAGE" | jq -r '.next // empty')"
-          done
-
-          sort -u "${protected}" -o "${protected}"
-          echo "Total protected digests: $(wc -l < "${protected}")"
-
-          PRUNED=0
-          NEXT="${IMAGES_BASE}?status=inactive&page_size=100"
-          while [[ -n "${NEXT}" && "${NEXT}" != "null" ]]; do
-            PAGE_WITH_STATUS="$(
-              curl -sS --connect-timeout 10 --max-time 30 -w '\n%{http_code}' \
-                -H "Authorization: Bearer ${HUB_TOKEN}" \
-                "${NEXT}"
-            )"
-            HTTP_STATUS="$(echo "${PAGE_WITH_STATUS}" | tail -n 1)"
-            PAGE="$(echo "${PAGE_WITH_STATUS}" | sed '$d')"
-
-            if [[ "${HTTP_STATUS}" == "404" ]]; then
-              echo "Inactive images API returned 404; feature unavailable or no inactive image objects. Skipping prune."
-              break
-            fi
-            if [[ "${HTTP_STATUS}" != "200" ]]; then
-              echo "Inactive images API returned HTTP ${HTTP_STATUS}; cannot verify stale image cleanup." >&2
-              exit 1
-            fi
-
-            COUNT="$(echo "${PAGE}" | jq -r '.count // 0')"
-            echo "Inactive (untagged) image objects found: ${COUNT}"
-
-            while read -r DIGEST; do
-              [[ -n "${DIGEST}" ]] || continue
-
-              if grep -qxF "${DIGEST}" "${protected}"; then
-                echo "Keeping currently published digest: ${DIGEST}"
-                continue
-              fi
-
-              STATUS="$(
-                curl -sS --connect-timeout 10 --max-time 30 -o /dev/null -w "%{http_code}" -X DELETE \
-                  -H "Authorization: Bearer ${HUB_TOKEN}" \
-                  "${IMAGES_BASE}/${DIGEST}/"
-              )"
-              if [[ "${STATUS}" == "200" || "${STATUS}" == "202" || "${STATUS}" == "204" ]]; then
-                echo "Pruned stale inactive image object: ${DIGEST}"
-                PRUNED=$((PRUNED + 1))
-              elif [[ "${STATUS}" == "404" ]]; then
-                echo "Already gone: ${DIGEST}"
-              else
-                echo "Unexpected HTTP ${STATUS} pruning ${DIGEST}" >&2
-                exit 1
-              fi
-            done < <(echo "${PAGE}" | jq -r '.results[].digest // empty')
-
-            NEXT=$(echo "${PAGE}" | jq -r '.next // empty')
-          done
-
-          echo "Pruned ${PRUNED} stale inactive image object(s)."
 
   create-release:
     name: Create GitHub Release
@@ -1424,3 +1213,212 @@ jobs:
             } catch (error) {
               rethrowWithReleasePermissionHint(error);
             }
+
+  prune-registry:
+    name: Clean up Docker Hub (post-release)
+    # Own job so a slow or failing prune can neither delay nor block the release.
+    timeout-minutes: 20
+    needs: [build-amd64, build-arm64, create-manifest, create-release]
+    if: always() && needs.create-manifest.result == 'success' && github.event.inputs.push != 'false' && (needs.create-release.result == 'success' || (github.event.inputs.dev_image == 'true' && needs.create-release.result == 'skipped'))
+    # Same group as the publish jobs: a prune never overlaps a manifest push or another prune.
+    concurrency:
+      group: docker-hub-publish
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+
+    steps:
+      - name: Remove arch-specific tags and prune untagged image objects
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          VERSION: ${{ needs.build-amd64.outputs.version }}
+          AMD_DIGEST: ${{ needs.build-amd64.outputs.image_digest }}
+          ARM_DIGEST: ${{ needs.build-arm64.outputs.image_digest }}
+          DEV_IMAGE: ${{ needs.create-manifest.outputs.dev_image }}
+        run: |
+          fail() { echo "$*" >&2; exit 1; }
+
+          [[ -n "$VERSION" ]] || fail "Missing version output"
+          RUN_TAG="$VERSION"
+          [[ "$DEV_IMAGE" != "true" ]] || RUN_TAG="dev"
+
+          NAMESPACE="${IMAGE_NAME%%/*}"
+          REPO="${IMAGE_NAME#*/}"
+          IMAGES_BASE="https://hub.docker.com/v2/namespaces/${NAMESPACE}/repositories/${REPO}/images"
+          TAGS_BASE="https://hub.docker.com/v2/repositories/${NAMESPACE}/${REPO}/tags"
+          REGISTRY_MANIFESTS="https://registry-1.docker.io/v2/${IMAGE_NAME}/manifests"
+          DIGEST_RE='^sha256:[0-9a-f]{64}$'
+          ACCEPT_HEADER='application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json'
+
+          tmpdir="$(mktemp -d)"
+          trap 'rm -rf "${tmpdir}"' EXIT
+
+          LOGIN_PAYLOAD="$(jq -nc --arg u "$DOCKERHUB_USERNAME" --arg p "$DOCKERHUB_TOKEN" '{username: $u, password: $p}')"
+          HUB_TOKEN="$(
+            curl -fsSL --connect-timeout 10 --max-time 30 -X POST \
+              -H "Content-Type: application/json" -d "${LOGIN_PAYLOAD}" \
+              https://hub.docker.com/v2/users/login/ | jq -r '.token // empty'
+          )" || fail "Docker Hub login failed"
+          [[ -n "$HUB_TOKEN" ]] || fail "Failed to obtain Docker Hub API token"
+          echo "::add-mask::${HUB_TOKEN}"
+          REGISTRY_TOKEN="$(
+            curl -fsSL --connect-timeout 10 --max-time 30 \
+              -u "${DOCKERHUB_USERNAME}:${DOCKERHUB_TOKEN}" \
+              "https://auth.docker.io/token?service=registry.docker.io&scope=repository:${IMAGE_NAME}:pull" \
+              | jq -r '.token // empty'
+          )" || fail "Docker registry token request failed"
+          [[ -n "$REGISTRY_TOKEN" ]] || fail "Failed to obtain Docker registry pull token"
+          echo "::add-mask::${REGISTRY_TOKEN}"
+
+          # Sets GET_STATUS and GET_DIGEST. Header names are case-insensitive and
+          # awk IGNORECASE is gawk-only, so lowercase the headers before matching.
+          registry_get() {
+            local tag="$1" body="$2" headers="${tmpdir}/headers.txt"
+            : > "${headers}"
+            GET_STATUS="$(
+              curl -sS --connect-timeout 10 --max-time 30 -D "${headers}" -o "${body}" -w '%{http_code}' \
+                -H "Authorization: Bearer ${REGISTRY_TOKEN}" -H "Accept: ${ACCEPT_HEADER}" \
+                "${REGISTRY_MANIFESTS}/${tag}" 2>/dev/null
+            )" || GET_STATUS="000"
+            GET_DIGEST="$(
+              tr -d '\r' < "${headers}" | tr '[:upper:]' '[:lower:]' \
+                | sed -n 's/^docker-content-digest:[[:space:]]*//p' | tail -n 1
+            )"
+          }
+
+          # Writes "name|digest|updated|image digests" per live tag to $1; any read error fails.
+          tag_snapshot() {
+            local out="$1" url="${TAGS_BASE}?page_size=100" page
+            : > "${out}"
+            while [[ -n "${url}" ]]; do
+              page="$(
+                curl -fsSL --connect-timeout 10 --max-time 30 \
+                  -H "Authorization: Bearer ${HUB_TOKEN}" "${url}"
+              )" || return 1
+              jq -e '.results | type == "array"' <<< "${page}" > /dev/null || return 1
+              jq -r '.results[] | [.name, (.digest // ""), (.last_updated // ""), ([.images[]?.digest // empty] | sort | join(","))] | join("|")' \
+                <<< "${page}" >> "${out}" || return 1
+              url="$(jq -r '.next // empty' <<< "${page}")" || return 1
+            done
+            sort -o "${out}" "${out}"
+          }
+
+          # Only a tag this run pushed, still referenced by the live manifest, is removed.
+          delete_arch_tag() {
+            local arch="$1" pushed="$2" tag="${VERSION}-${1}" status
+            [[ "$pushed" =~ $DIGEST_RE ]] || { echo "::warning::No pushed ${arch} digest; keeping ${tag}"; return 0; }
+            registry_get "${tag}" "${tmpdir}/arch.json"
+            if [[ "$GET_STATUS" == "404" ]]; then
+              echo "Arch tag already gone: ${tag}"
+              return 0
+            fi
+            if [[ "$GET_STATUS" != "200" || "$GET_DIGEST" != "$pushed" ]]; then
+              echo "::warning::${tag} is not the image this run pushed (HTTP ${GET_STATUS}); keeping it"
+              return 0
+            fi
+            registry_get "${RUN_TAG}" "${tmpdir}/run.json"
+            if [[ "$GET_STATUS" != "200" ]] || ! jq -e --arg d "$pushed" '[.manifests[]?.digest] | index($d) != null' "${tmpdir}/run.json" > /dev/null; then
+              echo "::warning::${RUN_TAG} does not reference ${pushed}; keeping ${tag}"
+              return 0
+            fi
+            status="$(
+              curl -sS --connect-timeout 10 --max-time 30 -o /dev/null -w '%{http_code}' -X DELETE \
+                -H "Authorization: Bearer ${HUB_TOKEN}" "${TAGS_BASE}/${tag}/"
+            )" || status="000"
+            case "$status" in
+              200|202|204) echo "Deleted arch-specific tag: ${tag}" ;;
+              404) echo "Arch tag already gone: ${tag}" ;;
+              *) echo "::warning::HTTP ${status} deleting ${tag}; it stays until the next cleanup" ;;
+            esac
+          }
+
+          delete_arch_tag amd64 "$AMD_DIGEST"
+          delete_arch_tag arm64 "$ARM_DIGEST"
+
+          # Protect every digest of every live tag. Any gap in this list aborts the
+          # prune: an incomplete list with an active delete loop is what corrupts tags.
+          protected="${tmpdir}/protected.txt"
+          snapshot="${tmpdir}/snapshot.txt"
+          : > "${protected}"
+          tag_snapshot "${snapshot}" || fail "Could not enumerate Docker Hub tags; skipping prune"
+          [[ -s "${snapshot}" ]] || fail "Docker Hub reports no tags; refusing to prune"
+          cut -d'|' -f1 "${snapshot}" > "${tmpdir}/tags.txt"
+          grep -qxF "${RUN_TAG}" "${tmpdir}/tags.txt" || fail "Tag ${RUN_TAG} is not listed on Docker Hub; skipping prune"
+
+          while IFS= read -r tag; do
+            [[ -n "$tag" ]] || continue
+            registry_get "${tag}" "${tmpdir}/manifest.json"
+            if [[ "$GET_STATUS" == "404" ]]; then
+              echo "Tag ${tag}: deleted between enumeration and fetch - skipping"
+              continue
+            fi
+            [[ "$GET_STATUS" == "200" ]] || fail "Tag ${tag}: HTTP ${GET_STATUS}; protected list incomplete, aborting prune"
+            [[ "$GET_DIGEST" =~ $DIGEST_RE ]] || fail "Tag ${tag}: Docker-Content-Digest header missing or invalid; aborting prune"
+            printf '%s\n' "$GET_DIGEST" >> "${protected}"
+            CHILDREN="$(jq -r '.manifests[]?.digest // empty' "${tmpdir}/manifest.json")" \
+              || fail "Tag ${tag}: manifest body is not valid JSON; aborting prune"
+            if [[ -n "$CHILDREN" ]]; then
+              if printf '%s\n' "$CHILDREN" | grep -qvE "${DIGEST_RE}"; then
+                fail "Tag ${tag}: invalid child digest in manifest; aborting prune"
+              fi
+              printf '%s\n' "$CHILDREN" >> "${protected}"
+            fi
+          done < "${tmpdir}/tags.txt"
+
+          sort -u "${protected}" -o "${protected}"
+          [[ -s "${protected}" ]] || fail "Protected digest list is empty; refusing to prune"
+          echo "Total protected digests: $(wc -l < "${protected}")"
+
+          # The list is only valid for the tag state it was built from.
+          tag_snapshot "${tmpdir}/snapshot-after.txt" || fail "Could not re-read Docker Hub tags; skipping prune"
+          cmp -s "${snapshot}" "${tmpdir}/snapshot-after.txt" || fail "Tags changed while the protected list was built; skipping prune"
+
+          PRUNED=0
+          NEXT="${IMAGES_BASE}?status=inactive&page_size=100"
+          while [[ -n "${NEXT}" && "${NEXT}" != "null" ]]; do
+            PAGE_WITH_STATUS="$(
+              curl -sS --connect-timeout 10 --max-time 30 -w '\n%{http_code}' \
+                -H "Authorization: Bearer ${HUB_TOKEN}" "${NEXT}"
+            )" || fail "Inactive images request failed"
+            HTTP_STATUS="$(echo "${PAGE_WITH_STATUS}" | tail -n 1)"
+            PAGE="$(echo "${PAGE_WITH_STATUS}" | sed '$d')"
+
+            if [[ "${HTTP_STATUS}" == "404" ]]; then
+              echo "Inactive images API returned 404; nothing to prune."
+              break
+            fi
+            [[ "${HTTP_STATUS}" == "200" ]] || fail "Inactive images API returned HTTP ${HTTP_STATUS}"
+            jq -e '.results | type == "array"' <<< "${PAGE}" > /dev/null || fail "Inactive images response has no results array"
+
+            while read -r DIGEST; do
+              [[ -n "${DIGEST}" ]] || continue
+              if [[ ! "${DIGEST}" =~ ${DIGEST_RE} ]]; then
+                echo "::warning::Skipping malformed digest from inactive images list: ${DIGEST}"
+                continue
+              fi
+              if grep -qxF "${DIGEST}" "${protected}"; then
+                echo "Keeping currently published digest: ${DIGEST}"
+                continue
+              fi
+
+              # Re-check immediately before the delete: a tag may have been published since the snapshot.
+              tag_snapshot "${tmpdir}/snapshot-now.txt" || fail "Could not re-check tags before deleting ${DIGEST}; stopping prune"
+              cmp -s "${snapshot}" "${tmpdir}/snapshot-now.txt" || fail "Tags changed during prune; stopping before deleting ${DIGEST}"
+
+              STATUS="$(
+                curl -sS --connect-timeout 10 --max-time 30 -o /dev/null -w '%{http_code}' -X DELETE \
+                  -H "Authorization: Bearer ${HUB_TOKEN}" "${IMAGES_BASE}/${DIGEST}/"
+              )" || STATUS="000"
+              case "${STATUS}" in
+                200|202|204) echo "Pruned stale inactive image object: ${DIGEST}"; PRUNED=$((PRUNED + 1)) ;;
+                404) echo "Already gone: ${DIGEST}" ;;
+                *) fail "Unexpected HTTP ${STATUS} pruning ${DIGEST}" ;;
+              esac
+            done < <(jq -r '.results[].digest // empty' <<< "${PAGE}")
+
+            NEXT="$(jq -r '.next // empty' <<< "${PAGE}")"
+          done
+
+          echo "Pruned ${PRUNED} stale inactive image object(s)."

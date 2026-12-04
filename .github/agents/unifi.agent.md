@@ -207,6 +207,8 @@ Do not treat API failures as “no update available.”
 
 A broken release metadata fetch is a workflow failure.
 
+The published version comes from GitHub Releases (not a draft, not a pre-release, `tag_name` of the form `vX.Y.Z`), not from Git tags. A failed read there, an API error, or an unexpected response format from the Ubiquiti API fails the workflow. The Ubiquiti API exposes no channel field, so there is no GA filter.
+
 ## Version Pinning Across Workflows
 
 Version discovery and image build run as separate workflows. The discovered version **and both installer URLs** must be handed to the build as explicit `workflow_dispatch` inputs.
@@ -298,6 +300,9 @@ For multi-architecture builds:
 - the multi-arch manifest must be created only after all architecture builds succeed
 - manifest creation errors must not be ignored
 - `latest` must only be updated after the versioned manifest is successfully pushed
+- an existing version manifest is replaced only with `force_retag=true`; without it, an existing `<version>` tag with different platform digests fails the run, and one with the same digests is an idempotent success
+- the manifest references the architecture images by the digests this run pushed, not by tag, because the architecture tags are written outside the publish group
+- the manifest job keeps the architecture tags when it fails, so "Re-run failed jobs" can retry it
 - `latest` may move only to the currently selected production release (see [Release Discovery Rules](#release-discovery-rules)) and must never move backward; a manually requested build of an older version must not promote it
 - local and CI builds must not silently mix versions
 
@@ -547,13 +552,17 @@ Never update `latest` before the versioned tag has been successfully pushed.
 
 Do not publish degraded images unless there is an explicit, documented emergency override.
 
+Git tags are never moved automatically. The Release step creates the tag atomically with the release (`tag_name` `v<version>`, `target_commitish`); an existing tag on another commit fails the run, and `force_retag=true` is the explicit correction path.
+
+`create-manifest`, `create-release` and the cleanup job share the repository-wide concurrency group `docker-hub-publish` with `cancel-in-progress: false`. GitHub keeps only one waiting job per group and cancels older waiting ones, so a run queued behind two newer runs can be cancelled and must be re-dispatched; the build jobs run outside the group.
+
 Publication must be safe to retry after a partial failure (e.g. the versioned manifest pushed but the GitHub Release step failed): a retry must accept already-published artifacts that match the expected digest, treat a conflicting digest at an existing tag as a hard failure, and resume only the stages that did not complete — not recreate or overwrite stages that already succeeded.
 
 ---
 
 # Registry Lifecycle Rules
 
-After the manifest is published, the build deletes architecture-specific tags and prunes untagged image objects through the registry API.
+After the release is created, the separate `prune-registry` job deletes architecture-specific tags and prunes untagged image objects through the registry API. It depends on `create-release`, carries its own `timeout-minutes` and the `docker-hub-publish` group, and nothing depends on it, so it can never block a release; a failed prune leaves the work for the next run.
 
 Cleanup must:
 
@@ -564,6 +573,8 @@ Cleanup must:
 - treat 404 as “already gone”, and distinguish it from transient errors before acting
 - re-check, immediately before each delete, that the digest is still unprotected — a tag can be published between enumeration and delete, and the enumerated list is a snapshot, not a lock
 - not run two prunes against the same repository concurrently; serialize them
+- parse the `Docker-Content-Digest` header case-insensitively without `awk` `IGNORECASE`; a missing or malformed digest, an empty protected list, or a tag list that changed while it was built aborts the prune
+- delete an architecture tag only when it still points to the digest this run pushed and the live manifest references that digest; otherwise keep it
 
 An incomplete protected list combined with an active delete loop is the only combination that can destroy live tags. A skipped prune costs nothing — the next run cleans up.
 
@@ -595,7 +606,7 @@ The trade-off is bounded by:
 - findings are summarised in the GitHub Release body
 - `enforce_trivy_gate: true` makes the gate blocking on demand
 
-Non-blocking must never mean unreported. Changing this default is a policy decision, not a build tweak.
+Non-blocking must never mean unreported. An unreadable or structurally invalid Trivy result is never counted as 0 findings; it is reported as invalid with unknown findings. Changing this default is a policy decision, not a build tweak.
 
 ---
 
