@@ -46,12 +46,26 @@ CRIT_DISK_MB="${DIAGNOSTICS_CRIT_DISK_MB:-2048}"
 # when it is needed. Only the newest 50 are ever displayed anyway.
 JOURNAL_MAX_LINES="${DIAGNOSTICS_JOURNAL_MAX_LINES:-5000}"
 
+# A unit with at least this many restarts is reported as unstable.
+RESTART_WARN_N=5
+
+# Shared by the per-unit hints and the system-wide error summary.
+OOM_REGEX='oom-kill|oom_reaper|Out of memory: (Kill|Killed) process|A process of this unit has been killed by the OOM killer'
+
+# Removes terminal control characters from text taken from logs and files;
+# tab and newline survive, UTF-8 text is untouched.
+strip_ctl() { LC_ALL=C tr -d '\000-\010\013-\037\177'; }
+
 # ---------------------------------------------------------------------------
 # Dependency preflight — fail fast if required tools are missing.
-# runuser is needed for PostgreSQL DB checks (section 4).
+# runuser is needed for PostgreSQL DB checks (section 4). The coreutils entries
+# are Essential packages of the Debian/Ubuntu base of the runtime image, so they
+# only fail on a broken image. hostname, uptime, dpkg and mktemp stay optional
+# because the script degrades gracefully without them.
 # ---------------------------------------------------------------------------
 MISSING_TOOLS=()
-for _tool in systemctl journalctl ss mountpoint df awk grep sed runuser timeout; do
+for _tool in systemctl journalctl ss mountpoint df awk grep sed runuser timeout \
+             cat head tail tr sort rm date uname; do
     command -v "$_tool" >/dev/null 2>&1 || MISSING_TOOLS+=("$_tool")
 done
 if [ ${#MISSING_TOOLS[@]} -gt 0 ]; then
@@ -68,6 +82,11 @@ fi
 # ---------------------------------------------------------------------------
 ISSUES=0
 WARNINGS=0
+JOURNAL_ERR_FILE=""
+
+trap '[ -z "$JOURNAL_ERR_FILE" ] || rm -f -- "$JOURNAL_ERR_FILE"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 TABLE_ROWS=()
 DETAIL_LINES=()
 
@@ -103,11 +122,14 @@ render_table() {
         [ ${#note} -gt $w_note  ] && w_note=${#note}
     done
 
+    local dashes
+    printf -v dashes '%*s' $((w_label + w_note + 10)) ''
+    dashes="${dashes// /-}"
+
     # Header
     printf "%s  %-3s  %-*s  %s%s\n" \
         "$GRAY" "   " "$w_label" "Check" "Info" "$R"
-    printf "%s  %s%s\n" "$GRAY" \
-        "$(printf -- '-%.0s' $(seq 1 $((w_label + w_note + 10))))" "$R"
+    printf "%s  %s%s\n" "$GRAY" "$dashes" "$R"
 
     # Rows
     for i in "${!TABLE_ROWS[@]}"; do
@@ -116,8 +138,7 @@ render_table() {
         # Field 2 is the category; it is not rendered in the table.
         IFS='|' read -r status _ lbl note <<< "$row"
         local note_display
-        note_display="$(printf '%s' "$note" | LC_ALL=C sed \
-            's/[>=]/>/g; s/--/-/g')" 2>/dev/null || note_display="$note"
+        note_display="$(printf '%s' "$note" | strip_ctl | sed 's/--/-/g')"
         case "$status" in
             OK)   icon="✔"; color="$GREEN"  ;;
             WARN) icon="⚠"; color="$YELLOW" ;;
@@ -136,12 +157,11 @@ render_table() {
             local dl_idx dl_text
             IFS='|' read -r dl_idx dl_text <<< "$dl"
             if [ "$dl_idx" -eq "$row_idx" ]; then
-                printf "  %s     %s%s\n" "$CYAN" "$dl_text" "$R"
+                printf "  %s     %s%s\n" "$CYAN" "$(printf '%s' "$dl_text" | strip_ctl)" "$R"
             fi
         done
     done
-    printf "%s  %s%s\n" "$GRAY" \
-        "$(printf -- '-%.0s' $(seq 1 $((w_label + w_note + 10))))" "$R"
+    printf "%s  %s%s\n" "$GRAY" "$dashes" "$R"
 
     # Reset buffers for next section
     TABLE_ROWS=()
@@ -168,47 +188,46 @@ analyze_journal() {
         log_line "$line"
     done < <(printf '%s\n' "$log" | tail -15)
 
-    if   printf '%s\n' "$log" | grep -qE 'status=6/ABRT'; then
+    if   grep -qE 'status=6/ABRT' <<< "$log"; then
         hint_line "SIGABRT (status=6): the service aborted; the signal alone does not show why."
         hint_line "Read the journal above for the cause first. Do not delete service state;"
         hint_line "if recovery needs it, follow that service's procedure on a backed-up copy."
-    elif printf '%s\n' "$log" | grep -qE 'status=11/SEGV'; then
+    elif grep -qE 'status=11/SEGV' <<< "$log"; then
         hint_line "SIGSEGV (status=11): null pointer or bad memory access."
         hint_line "Check for a newer upstream UniFi OS release."
-    elif printf '%s\n' "$log" | grep -qiE \
-            'oom-kill|oom_reaper|Out of memory: (Kill|Killed) process|A process of this unit has been killed by the OOM killer'; then
+    elif grep -qiE "$OOM_REGEX" <<< "$log"; then
         hint_line "OOM kill: container has insufficient memory."
         hint_line "Run: docker stats  — then raise memory limit in docker-compose.yaml."
-    elif printf '%s\n' "$log" | grep -qiE 'epmd|erlang|beam\.smp'; then
+    elif grep -qiE 'epmd|erlang|beam\.smp' <<< "$log"; then
         # Gate on rabbitmq-server to avoid false positives from other Erlang users.
-        # mnesia contains RabbitMQ definitions — recommend backup before wiping.
+        # The signature does not prove stale state, so no deletion is advised first.
         if [ "$svc" = "rabbitmq-server" ]; then
-            hint_line "RabbitMQ/Erlang crash — often stale mnesia state."
-            hint_line "Backup first: cp -a /var/lib/rabbitmq/mnesia /var/lib/rabbitmq/mnesia.bak"
-            hint_line "Then: rm -rf /var/lib/rabbitmq/mnesia && systemctl restart rabbitmq-server"
+            hint_line "RabbitMQ/Erlang crash — the signature alone does not show the cause."
+            hint_line "Read the concrete RabbitMQ error above; check free disk space and the"
+            hint_line "ownership of /var/lib/rabbitmq before changing anything."
+            hint_line "Manual escalation only, if mnesia state is the proven cause: stop the service,"
+            hint_line "back up /var/lib/rabbitmq/mnesia (cp -a) and keep it so it can be restored."
         else
             hint_line "Erlang/BEAM crash in ${svc}. Check service logs for details."
         fi
-    elif printf '%s\n' "$log" | grep -qiE 'permission denied|EACCES'; then
+    elif grep -qiE 'permission denied|EACCES' <<< "$log"; then
         hint_line "Permission denied. Check volume ownership:"
         hint_line "docker exec <container> ls -la /var/lib/ /data/"
-    elif printf '%s\n' "$log" | grep -qiE 'bind\(\) failed|Address already in use|EADDRINUSE'; then
+    elif grep -qiE 'bind\(\) failed|Address already in use|EADDRINUSE' <<< "$log"; then
         hint_line "Port conflict — another process holds the socket."
         hint_line "Check: docker exec <container> ss -tlnp"
-    elif printf '%s\n' "$log" | grep -qiE 'connection refused|could not connect to server|ECONNREFUSED'; then
+    elif grep -qiE 'connection refused|could not connect to server|ECONNREFUSED' <<< "$log"; then
         hint_line "Cannot reach database. Check:"
         hint_line "systemctl status 'postgresql@*' mongodb"
-    elif printf '%s\n' "$log" | grep -qiE 'certificate.*error|tls handshake|ssl.*error|x509'; then
+    elif grep -qiE 'certificate.*error|tls handshake|ssl.*error|x509' <<< "$log"; then
         hint_line "TLS/certificate error. Check cert files in:"
         hint_line "/etc/rabbitmq/ssl/  and  /data/unifi-core/config/http/"
     fi
 
     local rc
-    rc="$(printf '%s\n' "$log" | grep -oE 'restart counter is at [0-9]+' \
+    rc="$(grep -oE 'restart counter is at [0-9]+' <<< "$log" \
         | grep -oE '[0-9]+' | tail -1 || true)"
-    # tail exits 0 on empty input, so an '|| echo' fallback would never fire.
-    rc="${rc:-}"
-    if [ -n "$rc" ] && [ "$rc" -ge 5 ]; then
+    if [ -n "$rc" ] && [ "$rc" -ge "$RESTART_WARN_N" ]; then
         hint_line "Crash loop: service has restarted ${rc} times."
         hint_line "Causes: missing config, port conflict, OOM, or corrupt data."
     fi
@@ -235,7 +254,7 @@ printf "  ${GRAY}⚠ This tool is NOT affiliated with Ubiquiti Inc.${R}\n"
 printf "  ${GRAY}   UniFi® is a registered trademark of Ubiquiti Inc.${R}\n"
 printf '\n'
 printf "  ${GRAY}Timestamp : ${R}${CYAN}%s${R}\n" "$(date '+%Y-%m-%dT%H:%M:%S %Z')"
-printf "  ${GRAY}Container : ${R}${WHITE}%s${R}\n" "$(hostname)"
+printf "  ${GRAY}Container : ${R}${WHITE}%s${R}\n" "$(hostname 2>/dev/null || echo unknown)"
 _ARCH="$(uname -m)"
 printf "  ${GRAY}Image     : ${R}${WHITE}%s (%s)${R}\n" "${UOS_SERVER_VERSION:-unknown}" "$_ARCH"
 
@@ -344,7 +363,7 @@ for entry in "${UNIFI_SERVICES[@]}"; do
 
     case "$STATE" in
         active)
-            if [ "${RESTART_N:-0}" -ge 5 ]; then
+            if [ "${RESTART_N:-0}" -ge "$RESTART_WARN_N" ]; then
                 row_warn "$label" "active but restarted ${RESTART_N}x — unstable"
                 analyze_journal "${svc}"
             else
@@ -414,7 +433,7 @@ for entry in "${SUPPORT_SERVICES[@]}"; do
 
     case "$STATE" in
         active)
-            if [ "${RESTART_N:-0}" -ge 5 ]; then
+            if [ "${RESTART_N:-0}" -ge "$RESTART_WARN_N" ]; then
                 row_warn "$label" "active but restarted ${RESTART_N}x — crash loop"
                 analyze_journal "${svc}"
             else
@@ -446,7 +465,7 @@ elif [ ! -f "${PG_DATA}/PG_VERSION" ]; then
 elif ! systemctl is-active --quiet "${PG_UNIT}" 2>/dev/null; then
     row_warn "Databases" "PostgreSQL not running — skipped"
 else
-    ALL_DBS_OK=1
+    MISSING_HINT_DONE=0
     # Not a mirror of db_configs in uos-entrypoint.sh: services create their own databases
     # in the live cluster (${PG_DATA}); unifi-credential-server is not shipped, so it is not checked.
     for db in "ulp-go" "ulp-go-syslog" "uid" \
@@ -455,17 +474,17 @@ else
         # pool, deadlock) — exactly the state this tool is meant to report on.
         EXISTS="$(timeout 10 runuser -u postgres -- "${PG_BIN}/psql" -tAc \
             "SELECT 1 FROM pg_database WHERE datname='${db}'" 2>/dev/null \
-            | tr -d '[:space:]' || echo '')"
+            | tr -d '[:space:]')"
         if [ "$EXISTS" = "1" ]; then
             row_ok  "$db" "present"
         else
             row_fail "$db" "MISSING"
-            ALL_DBS_OK=0
+            if [ "$MISSING_HINT_DONE" -eq 0 ]; then
+                hint_line "Missing databases cause service failures. Restart container to re-trigger preseed."
+                MISSING_HINT_DONE=1
+            fi
         fi
     done
-    if [ "$ALL_DBS_OK" -eq 0 ]; then
-        hint_line "Missing databases cause service failures. Restart container to re-trigger preseed."
-    fi
 fi
 
 render_table "PostgreSQL Databases"
@@ -492,7 +511,8 @@ PORT_LIST=(
 
 for entry in "${PORT_LIST[@]}"; do
     IFS=':' read -r proto port label <<< "$entry"
-    if printf '%s\n' "$LISTENERS" | grep -qE "^${proto}.*[: ]${port}( |$)"; then
+    # Column 5 of 'ss -tulnH' is the local address; other columns hold queue sizes.
+    if awk -v p="$proto" -v n="$port" '$1==p { a=$5; sub(/.*:/, "", a); if (a==n) f=1 } END { exit !f }' <<< "$LISTENERS"; then
         row_ok  "${port}/${proto}" "${label}"
     else
         row_fail "${port}/${proto}" "NOT listening — ${label}"
@@ -533,8 +553,13 @@ for entry in "${VOLUME_LIST[@]}"; do
     fi
 
     if mountpoint -q "$mnt" 2>/dev/null; then
-        AVAIL_KB="$(df -k --output=avail "$mnt" 2>/dev/null | tail -1 | tr -d ' ' || echo 0)"
-        AVAIL_MB=$(( AVAIL_KB / 1024 ))
+        AVAIL_KB="$(df -k --output=avail "$mnt" 2>/dev/null | tail -1 | tr -d ' ')"
+        # A header-only df output is not a number; empty (df failed) keeps the old 0 MB reading.
+        if [ -n "$AVAIL_KB" ] && ! [[ "$AVAIL_KB" =~ ^[0-9]+$ ]]; then
+            row_warn "$label" "free space not determinable (${mnt})"
+            continue
+        fi
+        AVAIL_MB=$(( ${AVAIL_KB:-0} / 1024 ))
         if   [ "$AVAIL_MB" -lt "$CRIT_DISK_MB" ]; then
             row_fail "$label" "CRITICAL: ${AVAIL_MB} MB free (${mnt})"
             hint_line "Disk critically low — services may crash or corrupt data."
@@ -604,12 +629,21 @@ fi
 
 SYSPROPS="/var/lib/unifi/system.properties"
 if [ -f "$SYSPROPS" ]; then
-    SYSTEM_IP="$(grep '^system_ip=' "$SYSPROPS" 2>/dev/null | cut -d= -f2 || echo '')"
-    if [ -n "$SYSTEM_IP" ]; then
-        row_ok  "system_ip" "$SYSTEM_IP"
-    else
+    # Bounded read, last definition wins (Java properties semantics).
+    mapfile -t SYSTEM_IPS < <(head -c 65536 "$SYSPROPS" 2>/dev/null \
+        | sed -nE 's/^system_ip=[[:space:]]*(.*[^[:space:]])?[[:space:]]*$/\1/p')
+    SYSTEM_IP=""
+    [ "${#SYSTEM_IPS[@]}" -eq 0 ] || SYSTEM_IP="${SYSTEM_IPS[${#SYSTEM_IPS[@]}-1]}"
+    if [ -z "$SYSTEM_IP" ]; then
         row_warn "system_ip" "not set in system.properties"
         hint_line "Set UOS_SYSTEM_IP in docker-compose.yaml for device adoption."
+    elif ! [[ "$SYSTEM_IP" =~ ^[A-Za-z0-9._:-]{1,253}$ ]]; then
+        row_warn "system_ip" "invalid value in system.properties (${#SYSTEM_IP} characters, not an IP address or hostname)"
+        hint_line "Set UOS_SYSTEM_IP in docker-compose.yaml for device adoption."
+    elif [ "${#SYSTEM_IPS[@]}" -gt 1 ]; then
+        row_ok  "system_ip" "$SYSTEM_IP (key defined multiple times, last value used)"
+    else
+        row_ok  "system_ip" "$SYSTEM_IP"
     fi
 else
     row_warn "system_ip" "system.properties missing"
@@ -633,14 +667,13 @@ else
     if [ -z "$JOURNAL_ERR_FILE" ] || ! RAW_SYS_ERRORS="$(journalctl --since "15 minutes ago" -p err..emerg \
         -n "$JOURNAL_MAX_LINES" \
         --no-pager --output=short-iso 2>"$JOURNAL_ERR_FILE")"; then
-        JOURNAL_ERR_REASON="$(head -n 1 "${JOURNAL_ERR_FILE:-/dev/null}" 2>/dev/null || true)"
+        JOURNAL_ERR_REASON="$(head -n 1 "${JOURNAL_ERR_FILE:-/dev/null}" 2>/dev/null | strip_ctl || true)"
         printf "  %s⚠%s  Journal unavailable — error status unknown (%s)\n" \
             "$YELLOW" "$R" "${JOURNAL_ERR_REASON:-journalctl failed or no temp file}"
         WARNINGS=$((WARNINGS+1))
-        [ -n "$JOURNAL_ERR_FILE" ] && rm -f "$JOURNAL_ERR_FILE"
     else
-        rm -f "$JOURNAL_ERR_FILE"
-        SYS_ERRORS="$(printf '%s\n' "$RAW_SYS_ERRORS" \
+        RAW_COUNT="$(grep -c '' <<< "$RAW_SYS_ERRORS")"
+        SYS_ERRORS="$(strip_ctl <<< "$RAW_SYS_ERRORS" \
         | grep -v '^-- ' \
         | grep -v 'systemd-gpt-auto-generator' \
         | grep -v 'smartd\[' \
@@ -654,19 +687,25 @@ else
         || true)"
 
     # '|| true' (not '|| echo 0') keeps grep -c from printing a second 0 on no match.
-    SYS_ERROR_COUNT="$(printf '%s\n' "$SYS_ERRORS" | grep -c '[^[:space:]]' || true)"
+    SYS_ERROR_COUNT="$(grep -c '[^[:space:]]' <<< "$SYS_ERRORS" || true)"
 
     if [ "${SYS_ERROR_COUNT:-0}" -eq 0 ]; then
         printf "  %s✔%s  No error-level journal entries in the last 15 minutes\n" "$GREEN" "$R"
     else
-        printf "  %s⚠%s  %s%d error-level entries:%s\n\n" \
-            "$YELLOW" "$R" "$YELLOW" "$SYS_ERROR_COUNT" "$R"
+        # The cap applies to the raw read, before the noise filter.
+        if [ "$RAW_COUNT" -ge "$JOURNAL_MAX_LINES" ]; then
+            printf "  %s⚠%s  %sat least %d error-level entries analysed:%s\n\n" \
+                "$YELLOW" "$R" "$YELLOW" "$SYS_ERROR_COUNT" "$R"
+        else
+            printf "  %s⚠%s  %s%d error-level entries:%s\n\n" \
+                "$YELLOW" "$R" "$YELLOW" "$SYS_ERROR_COUNT" "$R"
+        fi
         WARNINGS=$((WARNINGS+1))
 
-        printf '%s\n' "$SYS_ERRORS" | head -50 | while IFS= read -r line; do
+        head -50 <<< "$SYS_ERRORS" | while IFS= read -r line; do
             printf "  %s   │ %s%s\n" "$DIM" "$line" "$R"
         done
-        if [ "$SYS_ERROR_COUNT" -ge "$JOURNAL_MAX_LINES" ]; then
+        if [ "$RAW_COUNT" -ge "$JOURNAL_MAX_LINES" ]; then
             # Reading was capped, so the true total is unknown — do not claim one.
             printf \
                 "\n  %s   … at least %d (journal read capped at %d lines). Full view: journalctl -p err --since '15 min ago' --no-pager%s\n" \
@@ -678,34 +717,26 @@ else
         fi
 
         printf '\n'
-        # Crash-loop: extract the unit with awk, without grep -P.
-        if printf '%s\n' "$SYS_ERRORS" | grep -q "restart counter is at"; then
-            LOOP_SVCS="$(printf '%s\n' "$SYS_ERRORS" \
-                | grep "restart counter is at" \
-                | awk '{u=$3; sub(/\[[0-9]+\]:?$/,"",u); sub(/:$/,"",u); print u}' \
-                | sort -u || true)"
-            for ls in $LOOP_SVCS; do
-                # -F: $ls is a unit name parsed out of arbitrary log text. As a
-                # regex its dots match any character (false positives) and a stray
-                # bracket makes grep fail outright. It is wanted as literal text.
-                LOOP_N="$(printf '%s\n' "$SYS_ERRORS" | grep -F "$ls" \
-                    | grep -oE 'restart counter is at [0-9]+' \
-                    | grep -oE '[0-9]+' | tail -1 || true)"
-                # tail exits 0 on empty input, so an '|| echo' fallback would never fire.
-                LOOP_N="${LOOP_N:-?}"
-                printf "  %s   💡 Crash loop: %s has restarted %sx%s\n" "$CYAN" "$ls" "$LOOP_N" "$R"
-            done
-        fi
-        printf '%s\n' "$SYS_ERRORS" | grep -qiE \
-            'oom-kill|oom_reaper|Out of memory: (Kill|Killed) process|A process of this unit has been killed by the OOM killer' \
+        # Crash-loop: the unit is the token before "Scheduled restart job".
+        LOOP_SVCS="$(sed -nE 's/.*[[:space:]]([^[:space:]]+\.service): Scheduled restart job, restart counter is at.*/\1/p' \
+            <<< "$SYS_ERRORS" | sort -u)"
+        while IFS= read -r loop_svc; do
+            [ -n "$loop_svc" ] || continue
+            # -F: the unit name is parsed out of log text and must stay literal.
+            LOOP_N="$(grep -F "${loop_svc}: Scheduled restart job" <<< "$SYS_ERRORS" \
+                | grep -oE 'restart counter is at [0-9]+' \
+                | grep -oE '[0-9]+' | tail -1 || true)"
+            printf "  %s   💡 Crash loop: %s has restarted %sx%s\n" "$CYAN" "$loop_svc" "${LOOP_N:-?}" "$R"
+        done <<< "$LOOP_SVCS"
+        grep -qiE "$OOM_REGEX" <<< "$SYS_ERRORS" \
             && printf "  %s   💡 OOM kill detected — raise container memory limit.%s\n" "$CYAN" "$R"
-        printf '%s\n' "$SYS_ERRORS" | grep -qiE 'status=6/ABRT' \
+        grep -qiE 'status=6/ABRT' <<< "$SYS_ERRORS" \
             && printf "  %s   💡 SIGABRT detected — assertion failure or Erlang crash.%s\n" "$CYAN" "$R"
-        printf '%s\n' "$SYS_ERRORS" | grep -qiE 'permission denied|EACCES' \
+        grep -qiE 'permission denied|EACCES' <<< "$SYS_ERRORS" \
             && printf "  %s   💡 Permission denied — check volume ownership.%s\n" "$CYAN" "$R"
-        printf '%s\n' "$SYS_ERRORS" | grep -qiE 'bind\(\) failed|Address already in use|EADDRINUSE' \
+        grep -qiE 'bind\(\) failed|Address already in use|EADDRINUSE' <<< "$SYS_ERRORS" \
             && printf "  %s   💡 Port conflict inside container — check: ss -tlnp%s\n" "$CYAN" "$R"
-        printf '%s\n' "$SYS_ERRORS" | grep -qiE 'connection refused|ECONNREFUSED' \
+        grep -qiE 'connection refused|ECONNREFUSED' <<< "$SYS_ERRORS" \
             && printf "  %s   💡 Connection refused — dependency service may not be ready.%s\n" "$CYAN" "$R"
     fi
     fi

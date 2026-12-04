@@ -221,7 +221,7 @@ chk "mixed: counters 1 failure, 2 warnings" parsed 1 2
 chk "mixed: exit 1" rc_is 1
 
 # --- Preflight and optional tools --------------------------------------------
-for tool in runuser timeout; do
+for tool in runuser timeout tail; do
     fx_new; DIAG_PATHDIR="$(path_without "$tool")" run_diag
     chk "missing required tool $tool: exit 2" rc_is 2
     chk "missing required tool $tool: named in message" has "Missing required tools: $tool"
@@ -232,10 +232,12 @@ chk "optional dpkg missing: still exit 0" rc_is 0
 chk "optional dpkg missing: Architecture falls back to uname" has "$(uname -m)"
 fx_new; DIAG_PATHDIR="$(path_without uptime)" run_diag
 chk "optional uptime missing: Uptime shows n/a, exit 0" bash -c "grep -qF 'n/a' '$OUT' && [ $RC -eq 0 ]"
-fx_new; DIAG_PATHDIR="$(path_without seq)" run_diag   # seq is used but not in the preflight list
-chk "seq missing (not preflighted): summary still reached" has "Failures  :"
-fx_new; DIAG_PATHDIR="$(path_without mktemp)" run_diag  # mktemp is used but not in the preflight list
-chk "mktemp missing (not preflighted): summary still reached" has "Failures  :"
+fx_new; DIAG_PATHDIR="$(path_without seq)" run_diag
+chk "seq is not needed: healthy run without it exits 0" rc_is 0
+fx_new; DIAG_PATHDIR="$(path_without hostname)" run_diag
+chk "optional hostname missing: still exit 0, no raw error" bash -c "[ $RC -eq 0 ] && ! grep -q 'not found' '$OUT'"
+fx_new; DIAG_PATHDIR="$(path_without mktemp)" run_diag  # mktemp stays optional: the journal check degrades
+chk "optional mktemp missing: summary still reached" has "Failures  :"
 chk "mktemp missing: reported as unavailable journal warning" has "Journal unavailable"
 
 # --- Services -----------------------------------------------------------------
@@ -272,7 +274,7 @@ chk "uninitialised cluster: FAIL row with hint" row_then "not initialized" "Pres
 fx_new; set_unit postgresql@16-main inactive enabled; run_diag
 chk "PostgreSQL not running: database checks skipped with warning" has "PostgreSQL not running — skipped"
 fx_new; sed -i '/^uid$/d' "$FX/pg/databases"; run_diag
-xchk "hint for a missing database is attached to the MISSING row" "hint_line binds to the last row of the loop, not the failing one" row_then "MISSING" "Missing databases cause service failures"
+chk "hint for a missing database is attached to the MISSING row" row_then "MISSING" "Missing databases cause service failures"
 chk "database absent after a successful query: MISSING failure row and hint" bash -c "grep -qF 'MISSING' '$OUT' && grep -qF 'Missing databases cause service failures' '$OUT'"
 chk "database absent: exactly one failure" parsed 1 0
 fx_new; touch "$FX/pg/fail"; run_diag
@@ -291,7 +293,7 @@ chk "tcp listener does not satisfy udp 3478" has "NOT listening — STUN"
 fx_new; sed -i 's/0.0.0.0:443 /127.0.0.1:443 /' "$FX/ss.out"; run_diag
 chk "loopback-only listener counts as listening (current behaviour)" lacks "NOT listening — Web UI"
 fx_new; sed -i '/:443 /d' "$FX/ss.out"; echo 'tcp LISTEN 0 443 127.0.0.1:9999 0.0.0.0:*' >> "$FX/ss.out"; run_diag
-xchk "queue column value 443 is not a listener on port 443" "regex matches any column" has "NOT listening — Web UI"
+chk "queue column value 443 is not a listener on port 443" has "NOT listening — Web UI"
 fx_new; touch "$FX/ss.fail"; run_diag
 chk "ss failure: summary still reached" has "Failures  :"
 xchk "failing ss is not reported as 'NOT listening'" "F3: tool error treated as closed port" lacks "NOT listening"
@@ -308,7 +310,8 @@ chk "volume below spec: warning" has "5120 MB free"
 fx_new; touch "$FX/df.fail"; run_diag
 chk "df failing everywhere: summary still reached" has "Failures  :"
 fx_new; touch "$FX/df.headeronly"; run_diag
-xchk "df returning only a header does not abort the run" "unbound variable under set -u in volume check" has "Failures  :"
+chk "df returning only a header does not abort the run" has "Failures  :"
+chk "df header only: volume rows warn that free space is not determinable" count_is 0 8
 
 # --- Resources and system ---------------------------------------------------------------
 fx_new; echo 1073741824 > "$FX/sys/fs/cgroup/memory.max"; run_diag
@@ -328,7 +331,7 @@ chk "DIAGNOSTICS_DATA_DIR env is honoured (mock df keeps working)" has "free on 
 fx_new; echo 'not-a-uuid' > "$FX/data/uos_uuid"; run_diag
 chk "invalid UUID: failure showing the value" has "invalid format: not-a-uuid"
 fx_new; echo 'ver>=1' > "$FX/usr/lib/version"; run_diag
-xchk "note text '>=' is shown unchanged" "sed 's/[>=]/>/g' rewrites '>=' to '>>'" has "ver>=1"
+chk "note text '>=' is shown unchanged" has "ver>=1"
 fx_new; echo 'aa|bb' > "$FX/data/uos_uuid"; run_diag
 chk "message containing | keeps the full note" has "invalid format: aa|bb"
 fx_new; rm "$FX/data/uos_uuid"; run_diag
@@ -344,11 +347,13 @@ chk "system.properties missing: warning with hint" row_then "system.properties m
 fx_new; : > "$FX/var/lib/unifi/system.properties"; run_diag
 chk "system_ip not set: warning" has "not set in system.properties"
 fx_new; printf 'system_ip=10.0.0.5\nsystem_ip=10.0.0.6\n' > "$FX/var/lib/unifi/system.properties"; run_diag
-xchk "duplicate system_ip lines are reported as one controlled value" "F5: multi-line value reaches the row" bash -c "! grep -qF '10.0.0.6' '$OUT' && ! grep -qF '10.0.0.5' '$OUT' || grep -qiE 'multiple|duplicate' '$OUT'"
+chk "duplicate system_ip lines are reported as one controlled value" bash -c "! grep -qF '10.0.0.6' '$OUT' && ! grep -qF '10.0.0.5' '$OUT' || grep -qiE 'multiple|duplicate' '$OUT'"
 fx_new; { printf 'system_ip='; head -c 3000000 /dev/zero | tr '\0' A; echo; } > "$FX/var/lib/unifi/system.properties"; run_diag
-xchk "oversized system_ip value is bounded in the output" "F5: system.properties read without a length bound" bash -c "[ \$(wc -c < '$OUT') -lt 100000 ]"
+chk "oversized system_ip value is bounded in the output" bash -c "[ \$(wc -c < '$OUT') -lt 100000 ]"
 fx_new; printf 'bad\033[31muuid\n' > "$FX/data/uos_uuid"; run_diag
-xchk "control characters from a bind-mounted file are not printed raw" "no sanitising of file content" no_escape
+chk "control characters from a bind-mounted file are not printed raw" no_escape
+fx_new; echo 'system_ip=not a host!' > "$FX/var/lib/unifi/system.properties"; run_diag
+chk "invalid system_ip value: warning, value not echoed" bash -c "grep -qF 'invalid value in system.properties' '$OUT' && ! grep -qF 'not a host' '$OUT'"
 fx_new; head -c 1000000 /dev/zero | tr '\0' x > "$FX/data/uos_uuid"; run_diag
 chk "oversized UUID file: bounded read, invalid-format failure" bash -c "grep -qF 'invalid format:' '$OUT' && [ \$(wc -c < '$OUT') -lt 20000 ]"
 
@@ -366,15 +371,19 @@ chk "more than 50 entries: 50 shown plus an exact total" has "… 80 total."
 fx_new; journal_lines 30 '2026-01-01T00:00:00+0000 host app[1]: failure number %d' > "$FX/journal/global"; run_diag DIAGNOSTICS_JOURNAL_MAX_LINES=30
 chk "reading capped at the limit: 'at least N' wording, no total" bash -c "grep -qF 'at least 30 (journal read capped at 30 lines)' '$OUT' && ! grep -qF ' total.' '$OUT'"
 fx_new; { journal_lines 55 '2026-01-01T00:00:00+0000 host app[1]: failure number %d'; journal_lines 5 '2026-01-01T00:00:00+0000 host smartd[1]: noise %d'; } > "$FX/journal/global"; run_diag DIAGNOSTICS_JOURNAL_MAX_LINES=60
-xchk "capped read with filtered noise does not claim a total" "cap compared with the filtered count" lacks " total."
+chk "capped read with filtered noise does not claim a total" lacks " total."
 fx_new; printf '%s\n' '2026-01-01T00:00:00+0000 host systemd[1]: unifi.service: Scheduled restart job, restart counter is at 7.' > "$FX/journal/global"; run_diag
 chk "restart-counter line: crash-loop hint with counter" has "has restarted 7x"
-xchk "crash-loop hint names the unit, not systemd" "awk takes field 3 (the logger) instead of the unit" has "Crash loop: unifi.service has restarted 7x"
+chk "crash-loop hint names the unit, not systemd" has "Crash loop: unifi.service has restarted 7x"
 fx_new; { echo '2026-01-01T00:00:00+0000 host k[1]: Out of memory: Killed process 5 (x)'; journal_lines 6000 '2026-01-01T00:00:00+0000 host filler[1]: error line %d with padding to make the block large enough .................'; } > "$FX/journal/global"
 run_diag DIAGNOSTICS_JOURNAL_MAX_LINES=100000
-xchk "OOM hint survives a large journal block (grep -q under pipefail)" "SIGPIPE of printf makes the pipeline status non-zero" has "OOM kill detected"
+chk "OOM hint survives a large journal block (grep -q under pipefail)" has "OOM kill detected"
 fx_new; printf '%s\n' '2026-01-01T00:00:00+0000 host k[1]: Out of memory: Killed process 5 (x)' > "$FX/journal/global"; run_diag
 chk "OOM hint shown for a small journal block" has "OOM kill detected"
+fx_new; { echo '2026-01-01T00:00:00+0000 host systemd[1]: a*.service: Scheduled restart job, restart counter is at 6.'
+          echo '2026-01-01T00:00:00+0000 host systemd[1]: unifi.service: Scheduled restart job, restart counter is at 9.'; } > "$FX/journal/global"
+touch "$FX/a.service" "$FX/unifi.service"; run_diag
+chk "crash loop: each unit named literally with its own counter, no glob expansion" bash -c "grep -qF 'Crash loop: a*.service has restarted 6x' '$OUT' && grep -qF 'Crash loop: unifi.service has restarted 9x' '$OUT'"
 
 # --- Output modes -------------------------------------------------------------------------------
 fx_new; run_diag
@@ -408,7 +417,8 @@ fx_new; touch "$FX/ctl/hang"; DIAG_TIMEOUT=6 run_diag
 xchk "hanging systemctl does not hang the tool" "F4: systemctl calls have no time limit" fast_enough
 fx_new; set_unit rabbitmq-server failed enabled
 printf '%s\n' 'Jan 01 host rabbitmq-server[1]: beam.smp crashed' > "$FX/journal/unit-rabbitmq-server"; run_diag
-xchk "RabbitMQ crash signature gives no rm -rf recommendation" "F6: destructive hint from a generic signature" lacks "rm -rf"
+chk "RabbitMQ crash signature gives no rm -rf recommendation" lacks "rm -rf"
+chk "RabbitMQ crash signature: hint says to read the concrete error first" has "Read the concrete RabbitMQ error"
 
 # ---------------------------------------------------------------------------
 printf '\nResults: %d passed, %d failed, %d expected failures (XFAIL), %d unexpected passes (XPASS)\n' \

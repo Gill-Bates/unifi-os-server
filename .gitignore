@@ -2,10 +2,9 @@ uos*/
 unifi-os-server.conf
 *.har
 unifi-os-server.xml
-.omx/
 full_codebase*
 .env
-data/
+/data/
 *.tar
 
 # IDE and tool specific directories
@@ -13,4 +12,3 @@ data/
 .omc/
 .omx/
 .vscode/
-.claude/

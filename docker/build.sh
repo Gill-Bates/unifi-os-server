@@ -46,7 +46,7 @@ fi
 source "$REGISTRY_LIB"
 
 load_dotenv_defaults() {
-    local env_file="${REPO_ROOT}/.env"
+    local env_file="${REPO_ROOT}/docker/build.env"
     [[ -f "$env_file" ]] || return 0
 
     local line key value
@@ -55,7 +55,7 @@ load_dotenv_defaults() {
         [[ -z "$line" || "$line" =~ ^[[:space:]]*# ]] && continue
 
         if ! [[ "$line" =~ ^[[:space:]]*([A-Z_][A-Z0-9_]*)[[:space:]]*=(.*)$ ]]; then
-            printf '%s\n' "[build] Invalid .env line: $line" >&2
+            printf '%s\n' "[build] Invalid build.env line: $line" >&2
             exit 1
         fi
 
@@ -91,7 +91,7 @@ load_dotenv_defaults() {
                 [[ -n "${!key:-}" ]] || printf -v "$key" '%s' "$value"
                 ;;
             *)
-                printf '%s\n' "[build] Unsupported .env key: $key" >&2
+                printf '%s\n' "[build] Unsupported build.env key: $key" >&2
                 exit 1
                 ;;
         esac

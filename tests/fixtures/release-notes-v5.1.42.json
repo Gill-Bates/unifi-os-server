@@ -1,0 +1,63 @@
+{
+  "version": "5.1.42",
+  "imageName": "giiibates/unifi-os-server",
+  "runUrl": "https://github.com/Gill-Bates/unifi-os-server/actions/runs/1",
+  "promoteLatest": true,
+  "trivy": {
+    "amd64": {
+      "status": "ok",
+      "critical": "7",
+      "high": "20"
+    },
+    "arm64": {
+      "status": "ok",
+      "critical": "7",
+      "high": "20"
+    }
+  },
+  "notes": {
+    "url": "https://community.ui.com/releases/r/uosserver/5.1.42",
+    "release": {
+      "title": "UniFi OS Server",
+      "version": "5.1.42",
+      "content": null,
+      "newFeatures": [],
+      "improvements": [
+        {
+          "__typename": "TextContent",
+          "content": "<p><br></p>"
+        }
+      ],
+      "bugfixes": [
+        {
+          "__typename": "TextContent",
+          "content": "<ul><li>Fixed an issue where applications could fail to install or update.</li></ul>"
+        }
+      ],
+      "knownIssues": [
+        {
+          "__typename": "TextContent",
+          "content": "<p><br></p>"
+        }
+      ],
+      "importantNotes": [
+        {
+          "__typename": "TextContent",
+          "content": "<p><br></p><p><strong>&nbsp;</strong></p><p><strong>Bundled</strong></p><ul><li>UniFi Network <a href=\"https://community.ui.com/releases/r/network/10.5.67\" rel=\"noopener noreferrer\" target=\"_blank\">10.5.67</a></li><li>Identity Sync Service <a href=\"https://community.ui.com/releases/r/identity-sync/1.8.4\" rel=\"noopener noreferrer\" target=\"_blank\">1.8.4</a></li></ul>"
+        }
+      ],
+      "instructions": [
+        {
+          "__typename": "TextContent",
+          "content": "<p><br></p>"
+        }
+      ],
+      "rollingReleaseNotes": [
+        {
+          "__typename": "TextContent",
+          "content": "<p>This update is being rolled out in stages and may not be visible to all users immediately.</p>"
+        }
+      ]
+    }
+  }
+}
