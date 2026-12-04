@@ -20,10 +20,6 @@ jobs:
   regression:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    env:
-      TMPDIR: ${{ runner.temp }}
-      TMP: ${{ runner.temp }}
-      TEMP: ${{ runner.temp }}
     defaults:
       run:
         shell: bash --noprofile --norc -euo pipefail {0}
@@ -37,6 +33,14 @@ jobs:
         with:
           node-version: '24'
       - name: Release regression tests
+        env:
+          TMPDIR: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
         run: node --test tests/*.test.js
       - name: Diagnostics regression tests
+        env:
+          TMPDIR: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
         run: bash tests/diagnostics-regression.sh
