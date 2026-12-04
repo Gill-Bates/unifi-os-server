@@ -109,7 +109,7 @@ docker compose pull
 docker compose up -d
 ```
 
-Persistent data under `./data/...` remains intact.
+Persistent data under `./data/...` remains intact as long as every volume from `docker-compose.yaml` stays mounted. The UniFi PostgreSQL databases live in `./data/data` (`/data/postgresql` in the container), not in `./data/var-lib-postgresql`; without the `/data` mount they are lost on recreation.
 
 ---
 
