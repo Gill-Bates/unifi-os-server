@@ -301,6 +301,7 @@ preserve_failure() {
     local arch="$2"
     local phase="$3"
     local reason="$4"
+    local extract_dir="${5:-}"
 
     ensure_artifacts_dir
     local timestamp
@@ -373,8 +374,11 @@ preserve_failure() {
         warn "Container logs are empty (container likely crashed before producing output)"
 
         # Try to recover the bind-mounted extract.log (survives any crash timing)
-        local extract_log="${BUILD_ARTIFACTS_DIR}/extract-${arch}/extract.log"
-        if [[ -s "$extract_log" ]]; then
+        local extract_log=""
+        if [[ -n "$extract_dir" ]]; then
+            extract_log="${extract_dir}/extract.log"
+        fi
+        if [[ -n "$extract_log" && -s "$extract_log" ]]; then
             cp "$extract_log" "${prefix}-extract.log" 2>/dev/null || true
             warn "--- extract.log (last 50 lines) ---"
             tail -50 "${prefix}-extract.log" >&2 || true
@@ -647,7 +651,8 @@ init_host_arch
 
 fetch_urls_from_api() {
     log "Fetching latest URLs from Ubiquiti API..."
-    local response latest_row
+    local response latest_row requested_version resolved_version
+    requested_version="$VERSION"
     response=$(curl --fail --silent --show-error --location \
         --connect-timeout 10 \
         --max-time 30 \
@@ -663,9 +668,12 @@ fetch_urls_from_api() {
     fi
     
     latest_row=$(
-        jq -r '
+        jq -r --arg requested_version "$requested_version" '
           .downloads
-          | map(select(.name | test("Linux.*(x64|arm64)"; "i")))
+          | map(select(
+              (.name | test("Linux.*(x64|arm64)"; "i"))
+              and ($requested_version == "" or .version == $requested_version)
+            ))
           | group_by(.version)
           | map({
               version: .[0].version,
@@ -679,9 +687,18 @@ fetch_urls_from_api() {
         ' <<< "$response" | sort -t $'\t' -k1,1V | tail -1
     )
 
-    [[ -n "$latest_row" ]] || fatal "No complete amd64/arm64 Linux release found"
+    if [[ -z "$latest_row" ]]; then
+        if [[ -n "$requested_version" ]]; then
+            fatal "No complete amd64/arm64 Linux release found for requested version $requested_version"
+        fi
+        fatal "No complete amd64/arm64 Linux release found"
+    fi
 
-    IFS=$'\t' read -r VERSION amd64_url arm64_url <<< "$latest_row"
+    IFS=$'\t' read -r resolved_version amd64_url arm64_url <<< "$latest_row"
+    if [[ -n "$requested_version" && "$resolved_version" != "$requested_version" ]]; then
+        fatal "Resolved API version does not match requested version: $resolved_version vs $requested_version"
+    fi
+    VERSION="$resolved_version"
 
     validate_version "$VERSION"
     validate_installer_url "$amd64_url" "amd64"
@@ -702,23 +719,23 @@ load_config() {
         fetch_urls_from_api || fatal "Failed to fetch URLs from API"
     fi
 
-    if [[ -z "$VERSION" ]]; then
-        if [[ -n "$amd64_url" ]]; then
-            VERSION="$(extract_version_from_url "$amd64_url")"
-        elif [[ -n "$arm64_url" ]]; then
-            VERSION="$(extract_version_from_url "$arm64_url")"
-        fi
-    fi
-
-    if [[ -n "$amd64_url" && -n "$arm64_url" ]]; then
-        local amd64_version arm64_version
+    if [[ -n "$amd64_url" ]]; then
+        local amd64_version
         amd64_version="$(extract_version_from_url "$amd64_url")"
-        arm64_version="$(extract_version_from_url "$arm64_url")"
-        [[ "$amd64_version" == "$arm64_version" ]] || fatal "amd64 and arm64 installer URLs reference different versions: $amd64_version vs $arm64_version"
         if [[ -z "$VERSION" ]]; then
             VERSION="$amd64_version"
         elif [[ "$VERSION" != "$amd64_version" ]]; then
-            fatal "VERSION does not match installer URLs: $VERSION vs $amd64_version"
+            fatal "VERSION does not match amd64 installer URL: $VERSION vs $amd64_version"
+        fi
+    fi
+
+    if [[ -n "$arm64_url" ]]; then
+        local arm64_version
+        arm64_version="$(extract_version_from_url "$arm64_url")"
+        if [[ -z "$VERSION" ]]; then
+            VERSION="$arm64_version"
+        elif [[ "$VERSION" != "$arm64_version" ]]; then
+            fatal "VERSION does not match arm64 installer URL: $VERSION vs $arm64_version"
         fi
     fi
 
@@ -808,9 +825,11 @@ run_extraction() {
     local extractor_tag="$3"
     local __out="$4"
     local container_name="uos-extract-${arch}-$$"
-    local output_dir="${BUILD_ARTIFACTS_DIR}/extract-${arch}"
+    local output_dir
 
-    mkdir -p "$output_dir"
+    output_dir="$(mktemp -d "${BUILD_ARTIFACTS_DIR}/extract-${arch}.XXXXXX")" \
+        || fatal "Could not create an isolated extraction directory for ${arch}"
+
     cleanup_containers+=("$container_name")
 
     log "Phase 2: Running extractor container (state-aware monitoring)"
@@ -903,17 +922,22 @@ run_extraction() {
                 if [[ "$oom_killed" == "true" ]]; then
                     error "Container was OOM killed!"
                     print_container_state "$container_name"
-                    preserve_failure "$container_name" "$arch" "extraction" "OOM killed"
+                    preserve_failure "$container_name" "$arch" "extraction" "OOM killed" "$output_dir"
                     fatal "Extraction failed: container ran out of memory"
                 fi
 
                 if (( exit_code == 0 )); then
                     log "Container exited successfully (exit code 0)"
-                    success=true
+                    if [[ -f "${output_dir}/.extraction-done" ]]; then
+                        success=true
+                    else
+                        preserve_failure "$container_name" "$arch" "extraction" "Container exited successfully without publishing the extraction sentinel" "$output_dir"
+                        fatal "Extraction failed: container exited without publishing the completion sentinel"
+                    fi
                 else
                     warn "Container exited with code $exit_code"
                     # Check if we got the artifact despite non-zero exit
-                    if [[ -f "${output_dir}/uosserver.tar" ]]; then
+                    if [[ -f "${output_dir}/uosserver.tar" && -f "${output_dir}/.extraction-done" ]]; then
                         log "Extraction artifact found despite non-zero exit code (expected behavior)"
                         success=true
                     else
@@ -923,7 +947,7 @@ run_extraction() {
                         warn "--- Container output (last 50 lines) ---"
                         timeout 15 docker logs --tail 50 "$container_name" >&2 2>&1 || true
                         warn "--- End container output ---"
-                        preserve_failure "$container_name" "$arch" "extraction" "Exited with code $exit_code, no artifact"
+                        preserve_failure "$container_name" "$arch" "extraction" "Exited with code $exit_code, no complete artifact" "$output_dir"
                         fatal "Extraction failed: container exited with code $exit_code and no uosserver.tar"
                     fi
                 fi
@@ -933,13 +957,13 @@ run_extraction() {
             dead)
                 error "Container is dead (docker daemon issue)"
                 print_container_state "$container_name"
-                preserve_failure "$container_name" "$arch" "extraction" "Container dead"
+                preserve_failure "$container_name" "$arch" "extraction" "Container dead" "$output_dir"
                 fatal "Extraction failed: container entered dead state"
                 ;;
 
             missing)
                 error "Container disappeared unexpectedly"
-                preserve_failure "$container_name" "$arch" "extraction" "Container missing"
+                preserve_failure "$container_name" "$arch" "extraction" "Container missing" "$output_dir"
                 fatal "Extraction failed: container no longer exists"
                 ;;
 
@@ -955,7 +979,7 @@ run_extraction() {
     if [[ "$success" != "true" ]]; then
         error "Extraction timed out after ${timeout_seconds}s"
         print_container_state "$container_name"
-        preserve_failure "$container_name" "$arch" "extraction" "Timeout after ${timeout_seconds}s"
+        preserve_failure "$container_name" "$arch" "extraction" "Timeout after ${timeout_seconds}s" "$output_dir"
         
         # Stop the container for cleanup
         timeout 30 docker stop -t 10 "$container_name" >/dev/null 2>&1 || true
@@ -963,10 +987,10 @@ run_extraction() {
     fi
 
     # Validate artifact
-    if [[ ! -f "${output_dir}/uosserver.tar" ]]; then
+    if [[ ! -f "${output_dir}/uosserver.tar" || ! -f "${output_dir}/.extraction-done" ]]; then
         error "Extraction completed but artifact missing"
-        preserve_failure "$container_name" "$arch" "extraction" "No uosserver.tar after completion"
-        fatal "Extraction failed: uosserver.tar not found"
+        preserve_failure "$container_name" "$arch" "extraction" "No complete extraction artifact after completion" "$output_dir"
+        fatal "Extraction failed: uosserver.tar or completion sentinel not found"
     fi
 
     local tar_size
@@ -976,7 +1000,7 @@ run_extraction() {
     if (( tar_size_mb < MIN_TAR_SIZE_MB )); then
         error "Extracted image is too small: ${tar_size_mb}MB (minimum: ${MIN_TAR_SIZE_MB}MB, typical: >1500MB)"
         error "This usually means the image import was not complete"
-        preserve_failure "$container_name" "$arch" "extraction" "Image too small: ${tar_size_mb}MB"
+        preserve_failure "$container_name" "$arch" "extraction" "Image too small: ${tar_size_mb}MB" "$output_dir"
         fatal "Extraction failed: incomplete image (${tar_size_mb}MB)"
     elif (( tar_size_mb < 1000 )); then
         warn "Extracted image is smaller than expected: ${tar_size_mb}MB (typical: >1500MB)"
@@ -1017,10 +1041,15 @@ load_extracted_image() {
     diag "Tar contents (top-level):"
     tar -tf "$tar_path" 2>/dev/null | grep -v '/' | head -10 || true
     
-    # docker-archive format should have manifest.json
-    if ! tar -tf "$tar_path" 2>/dev/null | grep -q '^manifest.json$'; then
+    # docker-archive format should have manifest.json (with or without a ./ prefix)
+    local tar_listing
+    tar_listing=$(tar -tf "$tar_path" 2>&1) || {
+        diag "$tar_listing"
+        fatal "Could not read tar archive: $tar_path"
+    }
+    if ! grep -qE '^(\./)?manifest\.json$' <<< "$tar_listing"; then
         diag "Full tar listing:"
-        tar -tf "$tar_path" 2>/dev/null | head -30 || true
+        head -30 <<< "$tar_listing" >&2
         fatal "Tar is not in docker-archive format (missing manifest.json)"
     fi
 
@@ -1193,6 +1222,7 @@ validate_runtime_image() {
         --name "$container_name" \
         --platform "linux/${arch}" \
         --cgroupns=host \
+        --security-opt no-new-privileges:true \
         --cap-add NET_RAW \
         --cap-add NET_ADMIN \
         --tmpfs /run:exec \
@@ -1596,13 +1626,14 @@ build_arch_image() {
     log "╚══════════════════════════════════════════════════════════════╝"
 
     local extractor_tag uosserver_tar uosserver_tag final_tag
-    local output_dir="${BUILD_ARTIFACTS_DIR}/extract-${arch}"
+    local output_dir=""
 
     # Phase 1: Build extractor
     build_extractor_image "$arch" extractor_tag
 
     # Phase 2: Run extraction
     run_extraction "$arch" "$installer_url" "$extractor_tag" uosserver_tar
+    output_dir="${uosserver_tar%/*}"
 
     # Phase 3: Load image
     load_extracted_image "$arch" "$uosserver_tar" uosserver_tag

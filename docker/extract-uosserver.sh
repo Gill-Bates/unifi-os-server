@@ -288,7 +288,7 @@ log "Verifying tar archive format..."
 ARCHIVE_FILES=$(tar -tf "$OUTPUT_TAR" 2>/dev/null | head -20 || true)
 echo "$ARCHIVE_FILES"
 
-if ! tar -tf "$OUTPUT_TAR" 2>/dev/null | grep -q '^repositories$'; then
+if ! tar -tf "$OUTPUT_TAR" 2>/dev/null | grep -E '^(\./)?repositories$' >/dev/null; then
     log "WARNING: Archive missing repositories file - attempting repair"
 
     TEMP_EXTRACT=$(mktemp -d)
@@ -319,7 +319,12 @@ if ! tar -tf "$OUTPUT_TAR" 2>/dev/null | grep -q '^repositories$'; then
 
                 REPACKED_TAR="${OUTPUT_TAR}.repacked"
                 log "Repacking archive (this may take a minute on arm64)..."
-                if timeout 600 tar -cf "$REPACKED_TAR" -C "$TEMP_EXTRACT" .; then
+                # Name entries without a ./ prefix so strict consumers find manifest.json
+                repack_entries=()
+                for repack_path in "$TEMP_EXTRACT"/* "$TEMP_EXTRACT"/.[!.]*; do
+                    [[ -e "$repack_path" || -L "$repack_path" ]] && repack_entries+=("${repack_path##*/}")
+                done
+                if timeout 600 tar -cf "$REPACKED_TAR" -C "$TEMP_EXTRACT" -- "${repack_entries[@]}"; then
                     sync
                     mv -f "$REPACKED_TAR" "$OUTPUT_TAR"
                     sync
@@ -344,7 +349,11 @@ if ! tar -tf "$OUTPUT_TAR" 2>/dev/null | grep -q '^repositories$'; then
 fi
 
 log "Final archive verification:"
-tar -tf "$OUTPUT_TAR" 2>/dev/null | grep -E '^(manifest\.json|repositories|[a-f0-9]+\.json|[a-f0-9]+/layer\.tar)' | head -10 || true
+tar -tf "$OUTPUT_TAR" 2>/dev/null | grep -E '^(\./)?(manifest\.json|repositories|[a-f0-9]+\.json|[a-f0-9]+/layer\.tar)' | head -10 || true
+
+FINAL_LISTING=$(tar -tf "$OUTPUT_TAR" 2>&1) || error "Could not read staged archive: $FINAL_LISTING"
+grep -qE '^(\./)?manifest\.json$' <<< "$FINAL_LISTING" \
+    || error "Staged archive has no manifest.json - refusing to publish"
 
 # Everything above validated the staged archive — publish it under the name the
 # build monitor watches. Same directory, so this is a rename, not a copy.

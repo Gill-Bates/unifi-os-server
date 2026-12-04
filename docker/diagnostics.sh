@@ -171,8 +171,9 @@ analyze_journal() {
     done < <(printf '%s\n' "$log" | tail -15)
 
     if   printf '%s\n' "$log" | grep -qE 'status=6/ABRT'; then
-        hint_line "SIGABRT (status=6): assertion failure or corrupted heap."
-        hint_line "Wipe service state dir and restart the container."
+        hint_line "SIGABRT (status=6): the service aborted; the signal alone does not show why."
+        hint_line "Read the journal above for the cause first. Do not delete service state;"
+        hint_line "if recovery needs it, follow that service's procedure on a backed-up copy."
     elif printf '%s\n' "$log" | grep -qE 'status=11/SEGV'; then
         hint_line "SIGSEGV (status=11): null pointer or bad memory access."
         hint_line "Check for a newer upstream UniFi OS release."
@@ -432,11 +433,8 @@ elif ! systemctl is-active --quiet "${PG_UNIT}" 2>/dev/null; then
     row_warn "Databases" "PostgreSQL not running — skipped"
 else
     ALL_DBS_OK=1
-    # Deliberately NOT a mirror of db_configs in docker/uos-entrypoint.sh: the
-    # live cluster under /data is created fresh by pg-cluster-setup, and each
-    # installed service creates its own database there. unifi-credential-server
-    # is not shipped in the image (only ucs-agent), so its databases never exist
-    # and checking them makes every build fail validation.
+    # Not a mirror of db_configs in uos-entrypoint.sh: services create their own databases
+    # in the live cluster (${PG_DATA}); unifi-credential-server is not shipped, so it is not checked.
     for db in "ulp-go" "ulp-go-syslog" "uid" \
               "ucs-agent" "unifi-directory" "unifi-identity-update"; do
         # timeout: psql blocks forever when PostgreSQL is up but wedged (exhausted
@@ -617,9 +615,18 @@ if ! systemctl is-active --quiet systemd-journald 2>/dev/null; then
     printf "  %s⚠%s  journald not running — cannot read error log\n" "$YELLOW" "$R"
     WARNINGS=$((WARNINGS+1))
 else
-    SYS_ERRORS="$(journalctl --since "15 minutes ago" -p err..emerg \
+    JOURNAL_ERR_FILE="$(mktemp 2>/dev/null || true)"
+    if [ -z "$JOURNAL_ERR_FILE" ] || ! RAW_SYS_ERRORS="$(journalctl --since "15 minutes ago" -p err..emerg \
         -n "$JOURNAL_MAX_LINES" \
-        --no-pager --output=short-iso 2>/dev/null \
+        --no-pager --output=short-iso 2>"$JOURNAL_ERR_FILE")"; then
+        JOURNAL_ERR_REASON="$(head -n 1 "${JOURNAL_ERR_FILE:-/dev/null}" 2>/dev/null || true)"
+        printf "  %s⚠%s  Journal unavailable — error status unknown (%s)\n" \
+            "$YELLOW" "$R" "${JOURNAL_ERR_REASON:-journalctl failed or no temp file}"
+        WARNINGS=$((WARNINGS+1))
+        [ -n "$JOURNAL_ERR_FILE" ] && rm -f "$JOURNAL_ERR_FILE"
+    else
+        rm -f "$JOURNAL_ERR_FILE"
+        SYS_ERRORS="$(printf '%s\n' "$RAW_SYS_ERRORS" \
         | grep -v '^-- ' \
         | grep -v 'systemd-gpt-auto-generator' \
         | grep -v 'smartd\[' \
@@ -687,6 +694,7 @@ else
             && printf "  %s   💡 Port conflict inside container — check: ss -tlnp%s\n" "$CYAN" "$R"
         printf '%s\n' "$SYS_ERRORS" | grep -qiE 'connection refused|ECONNREFUSED' \
             && printf "  %s   💡 Connection refused — dependency service may not be ready.%s\n" "$CYAN" "$R"
+    fi
     fi
 fi
 

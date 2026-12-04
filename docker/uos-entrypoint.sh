@@ -51,7 +51,7 @@ printf "  ${C_DIM}UniFi OS Server${C_RESET}  ${C_CYAN}https://github.com/Gill-Ba
 printf "  ${C_GRAY}────────────────────────────────────────────────────${C_RESET}\n\n"
 
 # -----------------------------------------------------------------------------
-# Logging helpers with timestamps for better observability
+# Logging helpers (no timestamps; the container runtime adds them to logs)
 # -----------------------------------------------------------------------------
 log_section() {
     echo ""
@@ -257,7 +257,40 @@ done
 # would leak into the global namespace AND reference preseed_postgres's locals
 # via dynamic scoping, which breaks under set -u outside that call frame.
 # Paths are passed explicitly as parameters instead.
-_stop_preseed_postgres() {
+_stop_# Resolve the single installed PostgreSQL major from the binaries, so the paths follow
+# the extracted image. Never touches data; refuses a cluster of another major.
+detect_pg_major() {
+    local -a majors=()
+    local d
+    for d in /usr/lib/postgresql/*/bin/postgres; do
+        [ -x "$d" ] || continue
+        d="${d#/usr/lib/postgresql/}"
+        majors+=("${d%%/*}")
+    done
+    if [ "${#majors[@]}" -ne 1 ]; then
+        log_error "Expected exactly one installed PostgreSQL major, found ${#majors[@]}: ${majors[*]:-none}"
+        return 1
+    fi
+    local major="${majors[0]}" cluster found
+    if [ ! -f "/var/lib/postgresql/$major/main/PG_VERSION" ]; then
+        for cluster in /var/lib/postgresql/*/main/PG_VERSION; do
+            [ -f "$cluster" ] || continue
+            found="$(tr -d '[:space:]' < "$cluster")"
+            log_error "Existing PostgreSQL $found cluster in ${cluster%/PG_VERSION}, but installed binaries are version $major."
+            log_error "Not creating a new cluster or touching data. Upgrade manually (pg_upgrade or dump/restore) first."
+            return 1
+        done
+    fi
+    printf '%s\n' "$major"
+}
+
+if ! PG_MAJOR="$(detect_pg_major)"; then
+    exit 1
+fi
+PG_DATA="/var/lib/postgresql/${PG_MAJOR}/main"
+PG_BIN="/usr/lib/postgresql/${PG_MAJOR}/bin"
+
+preseed_postgres() {
     local pg_data="$1" pg_bin="$2" pg_log="$3"
 
     if [ ! -f "$pg_data/postmaster.pid" ]; then
@@ -282,8 +315,8 @@ _stop_preseed_postgres() {
 preseed_postgres() {
     local start_time=$SECONDS
     
-    local pg_data="/var/lib/postgresql/14/main"
-    local pg_bin="/usr/lib/postgresql/14/bin"
+    local pg_data="$PG_DATA"
+    local pg_bin="$PG_BIN"
     local pg_log="/var/log/postgresql/preseed.log"
     local pg_run="/var/run/postgresql"
     # This function is called from an if-statement below, which suppresses bash
@@ -456,15 +489,9 @@ preseed_postgres() {
 # If new DBs are added to the list above, increment this version.
 # Marker lives in pg_data so it stays in sync with actual PostgreSQL state.
 #
-# NOTE on PostgreSQL major-version upgrades (e.g. 14 → 16):
-# pg_data path changes (/var/lib/postgresql/14/main → /var/lib/postgresql/16/main),
-# so the marker in the old path will NOT be found and preseed_postgres will re-run.
-# This is intentional — the new cluster is empty and must be seeded.
-# However, the db_configs list above may also need updating if new services were
-# added in the upgraded version. Bump PRESEED_MARKER_VERSION whenever db_configs
-# changes so that existing volumes are re-seeded with the updated list.
+# A major-version change is refused by detect_pg_major when an old cluster exists;
+# only a volume without any cluster is initialized fresh. Bump the marker on db_configs changes.
 PRESEED_MARKER_VERSION="2"
-PG_DATA="/var/lib/postgresql/14/main"
 PRESEED_MARKER="${PG_DATA}/.uos_postgres_preseeded_v${PRESEED_MARKER_VERSION}"
 
 # Ensure pg_data exists before checking marker (handles first boot with empty volume)
@@ -507,11 +534,11 @@ if { [ -f "$SYS_VENDOR" ] && grep -qs "Synology" "$SYS_VENDOR"; } \
     fi
 
     # Set postgresql overrides
-    mkdir -p /etc/systemd/system/postgresql@14-main.service.d
+    mkdir -p /etc/systemd/system/postgresql@"${PG_MAJOR}"-main.service.d
     {
         echo "[Service]"
         echo "PIDFile="
-    } > /etc/systemd/system/postgresql@14-main.service.d/override.conf
+    } > /etc/systemd/system/postgresql@"${PG_MAJOR}"-main.service.d/override.conf
 
     # Set rabbitmq overrides
     mkdir -p /etc/systemd/system/rabbitmq-server.service.d
