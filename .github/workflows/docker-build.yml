@@ -95,10 +95,10 @@ jobs:
         arch: [amd64, arm64]
         include:
           - arch: amd64
-            runner: ubuntu-24.04
+            runner: ubuntu-26.04
             platform: linux/amd64
           - arch: arm64
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-26.04-arm
             platform: linux/arm64
 
     steps:
@@ -395,7 +395,7 @@ jobs:
     name: Join build results
     needs: [build]
     if: always() && needs.build.result == 'success'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -442,7 +442,7 @@ jobs:
     concurrency:
       group: docker-hub-publish
       cancel-in-progress: false
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     outputs:
       version: ${{ steps.manifest.outputs.version }}
       promote_latest: ${{ steps.manifest.outputs.promote_latest }}
@@ -645,7 +645,7 @@ jobs:
     concurrency:
       group: docker-hub-publish
       cancel-in-progress: false
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: write
 
@@ -947,7 +947,7 @@ jobs:
     concurrency:
       group: docker-hub-publish
       cancel-in-progress: false
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
 

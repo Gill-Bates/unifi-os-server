@@ -28,7 +28,7 @@ concurrency:
 jobs:
   check-version:
     name: Check for new version
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     outputs:
       new_version_available: ${{ steps.check.outputs.new_version_available }}
@@ -238,7 +238,7 @@ jobs:
     needs: check-version
     timeout-minutes: 10
     if: needs.check-version.outputs.new_version_available == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       actions: write
       contents: read
