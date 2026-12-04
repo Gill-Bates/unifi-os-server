@@ -97,15 +97,32 @@ jobs:
           - arch: amd64
             runner: ubuntu-26.04
             platform: linux/amd64
+            trivy_asset: trivy_0.77.0_Linux-64bit.tar.gz
+            trivy_sha256: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
           - arch: arm64
             runner: ubuntu-26.04-arm
             platform: linux/arm64
+            trivy_asset: trivy_0.77.0_Linux-ARM64.tar.gz
+            trivy_sha256: fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+
+      # Docker 29 defaults to the containerd image store; docker save then mixes the uncompressed
+      # loaded uosserver layers with gzip build layers, which Trivy cannot read (trivy discussion #11749).
+      - name: Use the classic Docker image store
+        run: |
+          DAEMON_JSON=/etc/docker/daemon.json
+          CURRENT='{}'
+          if [[ -s "$DAEMON_JSON" ]]; then CURRENT="$(sudo cat "$DAEMON_JSON")"; fi
+          jq '.features["containerd-snapshotter"] = false' <<< "$CURRENT" | sudo tee "$DAEMON_JSON" >/dev/null
+          sudo systemctl restart docker
+          DRIVER="$(docker info --format '{{.Driver}}')"
+          echo "Docker storage driver: ${DRIVER}"
+          [[ "$DRIVER" == "overlay2" ]] || { echo "Expected overlay2, got ${DRIVER}" >&2; exit 1; }
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@4d04d5d9486b7bd6fa91e7baf45bbb4f8b9deedd # v4.0.0
@@ -252,9 +269,25 @@ jobs:
             echo "Smoke test passed!"
           '
 
+      # trivy-action v0.36.0 installs Trivy 0.70.0; this pins a newer release by checksum instead.
+      - name: Install Trivy (${{ matrix.arch }})
+        env:
+          TRIVY_ASSET: ${{ matrix.trivy_asset }}
+          TRIVY_SHA256: ${{ matrix.trivy_sha256 }}
+        run: |
+          TRIVY_DIR="${RUNNER_TEMP}/trivy"
+          mkdir -p "$TRIVY_DIR"
+          curl -fsSL --retry 3 --connect-timeout 10 --max-time 120 -o "${TRIVY_DIR}/${TRIVY_ASSET}" \
+            "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/${TRIVY_ASSET}"
+          echo "${TRIVY_SHA256}  ${TRIVY_DIR}/${TRIVY_ASSET}" | sha256sum -c -
+          tar -xzf "${TRIVY_DIR}/${TRIVY_ASSET}" -C "$TRIVY_DIR" trivy
+          echo "$TRIVY_DIR" >> "$GITHUB_PATH"
+          "${TRIVY_DIR}/trivy" --version
+
       - name: Trivy vulnerability scan (${{ matrix.arch }})
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
+          skip-setup-trivy: true
           image-ref: '${{ env.IMAGE_NAME }}:${{ steps.build.outputs.version }}-${{ matrix.arch }}'
           format: 'json'
           output: 'trivy-${{ matrix.arch }}.json'
