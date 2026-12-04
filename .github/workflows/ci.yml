@@ -5,8 +5,17 @@ run-name: ci-${{ github.run_number }}
 on:
   push:
     branches: [main]
+    paths:
+      - '**'
+      - '!**.md'
+      # Golden files the release-notes tests compare against.
+      - 'tests/fixtures/**'
   pull_request:
     branches: [main]
+    paths:
+      - '**'
+      - '!**.md'
+      - 'tests/fixtures/**'
   workflow_dispatch:
 
 permissions:
