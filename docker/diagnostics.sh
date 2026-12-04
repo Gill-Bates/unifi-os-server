@@ -199,7 +199,7 @@ analyze_journal() {
         hint_line "Check: docker exec <container> ss -tlnp"
     elif printf '%s\n' "$log" | grep -qiE 'connection refused|could not connect to server|ECONNREFUSED'; then
         hint_line "Cannot reach database. Check:"
-        hint_line "systemctl status ${PG_UNIT:-postgresql@14-main} mongodb"
+        hint_line "systemctl status 'postgresql@*' mongodb"
     elif printf '%s\n' "$log" | grep -qiE 'certificate.*error|tls handshake|ssl.*error|x509'; then
         hint_line "TLS/certificate error. Check cert files in:"
         hint_line "/etc/rabbitmq/ssl/  and  /data/unifi-core/config/http/"
@@ -372,15 +372,31 @@ render_table "UniFi Services"
 # ===========================================================================
 _CAT="Supporting Services"
 
-PG_UNIT="$(systemctl list-units --all 'postgresql@*' --no-legend --plain 2>/dev/null \
-    | awk 'NR==1{print $1}')"
-# F2 fix: list-units returns the full unit name including .service suffix —
-# strip it before using as argument to systemctl cat / is-active.
-PG_UNIT="${PG_UNIT%.service}"
-PG_UNIT="${PG_UNIT:-postgresql@14-main}"
+# Same rule as detect_pg_major in uos-entrypoint.sh (exactly one installed major);
+# not sourced because the entrypoint runs its startup logic on load.
+detect_pg_major() {
+    local -a majors=()
+    local d
+    for d in /usr/lib/postgresql/*/bin/postgres; do
+        [ -x "$d" ] || continue
+        d="${d#/usr/lib/postgresql/}"
+        majors+=("${d%%/*}")
+    done
+    [ "${#majors[@]}" -eq 1 ] || return 1
+    printf '%s\n' "${majors[0]}"
+}
 
-SUPPORT_SERVICES=(
-    "${PG_UNIT}:PostgreSQL:required"
+PG_MAJOR=""
+PG_UNIT=""
+SUPPORT_SERVICES=()
+if PG_MAJOR="$(detect_pg_major)"; then
+    PG_UNIT="postgresql@${PG_MAJOR}-main"
+    SUPPORT_SERVICES+=("${PG_UNIT}:PostgreSQL:required")
+else
+    PG_MAJOR=""
+    row_warn "PostgreSQL" "version not determinable (expected exactly one /usr/lib/postgresql/<major>/bin/postgres) — checks skipped"
+fi
+SUPPORT_SERVICES+=(
     "mongodb:MongoDB:required"
     "rabbitmq-server:RabbitMQ:required"
     "nginx:nginx:required"
@@ -422,11 +438,12 @@ render_table "Supporting Services"
 # ===========================================================================
 _CAT="PostgreSQL"
 
-PG_VERSION="$(printf '%s' "$PG_UNIT" | grep -oE '[0-9]+' | head -1 || echo '14')"
-PG_BIN="/usr/lib/postgresql/${PG_VERSION}/bin"
-PG_DATA="/var/lib/postgresql/${PG_VERSION}/main"
+PG_BIN="/usr/lib/postgresql/${PG_MAJOR}/bin"
+PG_DATA="/var/lib/postgresql/${PG_MAJOR}/main"
 
-if [ ! -f "${PG_DATA}/PG_VERSION" ]; then
+if [ -z "$PG_MAJOR" ]; then
+    row_warn "Databases" "PostgreSQL version not determinable — database checks not executable"
+elif [ ! -f "${PG_DATA}/PG_VERSION" ]; then
     row_fail "Cluster" "not initialized — ${PG_DATA}/PG_VERSION missing"
     hint_line "Preseed step may have failed. Check: docker logs <container>"
 elif ! systemctl is-active --quiet "${PG_UNIT}" 2>/dev/null; then

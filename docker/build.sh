@@ -518,8 +518,9 @@ validate_api_url() {
     esac
 }
 
-resolve_promote_latest() {
-    local promote current_latest status repo token
+# Local decision only: no registry access.
+resolve_promote_latest_intent() {
+    local promote
 
     case "$PROMOTE_LATEST" in
         true)
@@ -539,6 +540,14 @@ resolve_promote_latest() {
             fatal "Invalid PROMOTE_LATEST: $PROMOTE_LATEST (expected: auto, true, false)"
             ;;
     esac
+
+    printf '%s\n' "$promote"
+}
+
+resolve_promote_latest() {
+    local promote current_latest status repo token
+
+    promote="$(resolve_promote_latest_intent)" || exit 1
 
     if [[ "$promote" == "true" ]]; then
         if ! repo="$(docker_hub_repo_path "$IMAGE_NAME")"; then
@@ -1053,10 +1062,6 @@ load_extracted_image() {
         fatal "Tar is not in docker-archive format (missing manifest.json)"
     fi
 
-    # Capture images before load to determine what's new
-    local before_images
-    before_images=$(docker images -q --no-trunc | sort -u) || fatal "Failed to list Docker images before load"
-
     # Load the image
     local load_output
     load_output=$(docker load -i "$tar_path" 2>&1) || {
@@ -1067,34 +1072,18 @@ load_extracted_image() {
     }
     echo "$load_output" >&2
 
-    # Find what was loaded - prefer image ID comparison over regex parsing
-    local after_images new_image loaded_tag
-    after_images=$(docker images -q --no-trunc | sort -u) || fatal "Failed to list Docker images after load"
-    [[ -n "$after_images" ]] || fatal "No Docker images found after load"
-    new_image=$(comm -13 <(echo "$before_images") <(echo "$after_images") | sed -n '1p')
-
-    if [[ -n "$new_image" ]]; then
-        # Found new image by ID comparison - most reliable method
-        diag "Detected new image by ID: $new_image"
-        docker tag "$new_image" "$target_tag" || \
-            fatal "Failed to tag image $new_image as $target_tag"
-    else
-        # Fallback: parse docker load output.
-        # Handles two message formats:
-        #   "Loaded image: repo:tag"        — tagged tar (most common)
-        #   "Loaded image ID: sha256:..."   — untagged tar (podman save without RepoTag)
-        loaded_tag=$(echo "$load_output" | grep -oP 'Loaded image: \K.*' | head -1 || true)
-        if [[ -z "$loaded_tag" ]]; then
-            loaded_tag=$(echo "$load_output" | grep -oP 'Loaded image ID: \K.*' | head -1 || true)
-        fi
-        if [[ -n "$loaded_tag" ]]; then
-            if [[ "$loaded_tag" != "$target_tag" ]]; then
-                docker tag "$loaded_tag" "$target_tag" || \
-                    fatal "Failed to tag $loaded_tag as $target_tag"
-            fi
-        else
-            fatal "Failed to load image: could not identify loaded image"
-        fi
+    # The identity comes only from docker load's own report; several or no
+    # images in the archive are refused instead of guessed.
+    local -a loaded_refs=()
+    mapfile -t loaded_refs < <(sed -nE 's/^Loaded image( ID)?: (.+)$/\2/p' <<< "$load_output")
+    if (( ${#loaded_refs[@]} != 1 )); then
+        fatal "Expected exactly one image from docker load, got ${#loaded_refs[@]}: ${loaded_refs[*]:-none}"
+    fi
+    local loaded_ref="${loaded_refs[0]}"
+    diag "Loaded image reported by docker load: $loaded_ref"
+    if [[ "$loaded_ref" != "$target_tag" ]]; then
+        docker tag "$loaded_ref" "$target_tag" || \
+            fatal "Failed to tag $loaded_ref as $target_tag"
     fi
 
     # Verify
@@ -1159,11 +1148,13 @@ tag_local_aliases() {
     local version_tag="${IMAGE_NAME}:${VERSION}"
     docker tag "$source_tag" "$version_tag" || fatal "Failed to tag $source_tag as $version_tag"
 
-    # Only tag latest locally when resolve_promote_latest would allow it.
-    # Avoids a stale local 'latest' tag misleading tooling on the same host
-    # when the build intentionally skips latest promotion (e.g. pinned version).
+    # A local build must not depend on registry state; only a push checks Docker Hub.
     local promote_latest
-    promote_latest="$(resolve_promote_latest)"
+    if [[ "$PUSH" == "true" ]]; then
+        promote_latest="$(resolve_promote_latest)" || exit 1
+    else
+        promote_latest="$(resolve_promote_latest_intent)" || exit 1
+    fi
     if [[ "$promote_latest" == "true" ]]; then
         local latest_tag="${IMAGE_NAME}:latest"
         docker tag "$source_tag" "$latest_tag" || fatal "Failed to tag $source_tag as $latest_tag"
@@ -1641,8 +1632,6 @@ build_arch_image() {
     # Phase 4: Build runtime
     build_runtime_image "$arch" "$uosserver_tag" final_tag
 
-    tag_local_aliases "$final_tag"
-
     # Phase 5: Validate (optional)
     local validation_result="skipped"
     if [[ "${SKIP_VALIDATION:-false}" != "true" ]]; then
@@ -1651,6 +1640,15 @@ build_arch_image() {
         warn "Skipping validation (SKIP_VALIDATION=true)"
     fi
     arch_validation_results+=("$validation_result")
+
+    # Unvalidated images keep only their arch tag; release aliases need a validated image.
+    if [[ "$validation_result" == "skipped" ]]; then
+        warn "Image ${final_tag} was NOT validated; local ${IMAGE_NAME}:${VERSION} and latest aliases are not set"
+    elif [[ "$validation_result" == "degraded" ]]; then
+        warn "Image ${final_tag} validated as degraded; local ${IMAGE_NAME}:${VERSION} and latest aliases are not set"
+    else
+        tag_local_aliases "$final_tag"
+    fi
 
     # Push if requested — refuse degraded images unless explicitly overridden.
     if [[ "$PUSH" == "true" ]]; then

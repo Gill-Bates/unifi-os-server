@@ -43,6 +43,14 @@ on:
           - 'auto'
           - 'true'
           - 'false'
+      force_retag:
+        description: 'Administrative: move an existing release tag to this commit (never automatic)'
+        required: false
+        default: 'false'
+        type: choice
+        options:
+          - 'false'
+          - 'true'
       dev_image:
         description: 'Create Dev Image'
         required: false
@@ -59,7 +67,7 @@ defaults:
   run:
     shell: bash --noprofile --norc -euo pipefail {0}
 
-# Prevent duplicate builds - queue new runs, don't cancel in-progress builds
+# Per-ref queue for the whole run; publishing is serialized repository-wide at job level.
 concurrency:
   group: docker-build-${{ github.ref }}
   cancel-in-progress: false
@@ -76,6 +84,7 @@ jobs:
     outputs:
       version: ${{ steps.build.outputs.version }}
       trivy_summary: ${{ steps.trivy_summary.outputs.summary }}
+      image_digest: ${{ steps.push.outputs.digest }}
     permissions:
       contents: read
 
@@ -111,7 +120,7 @@ jobs:
           # shell injection: GitHub expands expressions textually before shell runs.
           BUILD_DATE="$(git -C "$GITHUB_WORKSPACE" log -1 --format=%cI)"
           export BUILD_DATE
-          echo "Using reproducible BUILD_DATE=${BUILD_DATE}"
+          echo "Using BUILD_DATE=${BUILD_DATE}"
 
           bash ./docker/build.sh
 
@@ -164,14 +173,42 @@ jobs:
       - name: Generate Trivy summary (amd64)
         id: trivy_summary
         if: success() || failure()
+        env:
+          ENFORCE_GATE: ${{ github.event.inputs.enforce_trivy_gate }}
         run: |
-          if [[ ! -f trivy-amd64.json ]]; then
-            echo "summary=Scan failed - no results" >> "$GITHUB_OUTPUT"
+          ARCH=amd64
+          RESULT_FILE="trivy-${ARCH}.json"
+
+          # An unusable scan result is reported separately and never counted as zero findings.
+          invalid_result() {
+            local reason="$1"
+            local summary="❌ Scan result invalid - findings unknown"
+            echo "summary=${summary}" >> "$GITHUB_OUTPUT"
+            echo "::warning title=Trivy scan invalid (${ARCH})::${reason}"
+            {
+              echo "### Trivy Scan Results (${ARCH})"
+              echo "${summary}: ${reason}"
+            } >> "$GITHUB_STEP_SUMMARY"
+            if [[ "${ENFORCE_GATE}" == "true" ]]; then
+              exit 1
+            fi
             exit 0
+          }
+
+          if [[ ! -s "$RESULT_FILE" ]]; then
+            invalid_result "no scan result file was produced"
           fi
 
-          CRITICAL=$(jq '[.Results[]?.Vulnerabilities[]? | select(.Severity == "CRITICAL")] | length' trivy-amd64.json 2>/dev/null || echo 0)
-          HIGH=$(jq '[.Results[]?.Vulnerabilities[]? | select(.Severity == "HIGH")] | length' trivy-amd64.json 2>/dev/null || echo 0)
+          if ! jq -e '
+            type == "object" and has("SchemaVersion")
+            and ((.Results // []) | type == "array")
+            and all((.Results // [])[]; ((.Vulnerabilities // []) | type == "array"))
+          ' "$RESULT_FILE" > /dev/null 2>&1; then
+            invalid_result "result file is not a valid Trivy JSON report"
+          fi
+
+          CRITICAL=$(jq '[.Results[]?.Vulnerabilities[]? | select(.Severity == "CRITICAL")] | length' "$RESULT_FILE")
+          HIGH=$(jq '[.Results[]?.Vulnerabilities[]? | select(.Severity == "HIGH")] | length' "$RESULT_FILE")
 
           if (( CRITICAL == 0 && HIGH == 0 )); then
             SUMMARY="✅ No HIGH/CRITICAL vulnerabilities found"
@@ -183,10 +220,10 @@ jobs:
           echo "$SUMMARY"
 
           # Also output table to logs for visibility
-          echo "### Trivy Scan Results (amd64)" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Trivy Scan Results (${ARCH})" >> "$GITHUB_STEP_SUMMARY"
           if (( CRITICAL > 0 || HIGH > 0 )); then
             echo '```' >> "$GITHUB_STEP_SUMMARY"
-            jq -r '.Results[]?.Vulnerabilities[]? | select(.Severity == "CRITICAL" or .Severity == "HIGH") | "\(.Severity)\t\(.VulnerabilityID)\t\(.PkgName)\t\(.InstalledVersion)"' trivy-amd64.json 2>/dev/null | head -20 >> "$GITHUB_STEP_SUMMARY" || true
+            jq -r '[.Results[]?.Vulnerabilities[]? | select(.Severity == "CRITICAL" or .Severity == "HIGH")] | .[:20][] | "\(.Severity)\t\(.VulnerabilityID)\t\(.PkgName)\t\(.InstalledVersion)"' "$RESULT_FILE" >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
           else
             echo "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"
@@ -265,10 +302,20 @@ jobs:
           '
 
       - name: Push amd64 image
+        id: push
         if: github.event.inputs.push != 'false'
         run: |
           VERSION="${{ steps.build.outputs.version }}"
-          docker push "${IMAGE_NAME}:${VERSION}-amd64"
+          PUSH_LOG="$(mktemp)"
+          trap 'rm -f "${PUSH_LOG}"' EXIT
+          docker push "${IMAGE_NAME}:${VERSION}-amd64" | tee "${PUSH_LOG}"
+          # create-manifest pins this digest, so a concurrent push of the same arch tag cannot end up in the manifest.
+          DIGEST="$(grep -oE 'digest: sha256:[0-9a-f]{64}' "${PUSH_LOG}" | tail -n 1 | cut -d' ' -f2)"
+          if [[ -z "${DIGEST}" ]]; then
+            echo "Could not read the pushed digest from docker push output" >&2
+            exit 1
+          fi
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
 
   build-arm64:
     name: Build arm64 image
@@ -278,6 +325,7 @@ jobs:
     outputs:
       version: ${{ steps.build.outputs.version }}
       trivy_summary: ${{ steps.trivy_summary.outputs.summary }}
+      image_digest: ${{ steps.push.outputs.digest }}
     permissions:
       contents: read
 
@@ -311,13 +359,11 @@ jobs:
           INPUT_VERSION: ${{ github.event.inputs.version }}
           UNIFI_OS_URL_ARM64: ${{ github.event.inputs.url_arm64 }}
         run: |
-          # Reproducible BUILD_DATE: bind to the commit, not wall-clock time.
-          # Identical source + installer -> identical image digest, so a rebuild
-          # of the same version overwrites the same digest instead of creating
-          # a new untagged orphan in the registry.
+          # BUILD_DATE follows the commit date, not wall-clock time. The image digest
+          # is still not guaranteed to be identical across rebuilds (base layers, packages).
           BUILD_DATE="$(git -C "$GITHUB_WORKSPACE" log -1 --format=%cI)"
           export BUILD_DATE
-          echo "Using reproducible BUILD_DATE=${BUILD_DATE}"
+          echo "Using BUILD_DATE=${BUILD_DATE}"
 
           bash ./docker/build.sh
 
@@ -368,14 +414,42 @@ jobs:
       - name: Generate Trivy summary (arm64)
         id: trivy_summary
         if: success() || failure()
+        env:
+          ENFORCE_GATE: ${{ github.event.inputs.enforce_trivy_gate }}
         run: |
-          if [[ ! -f trivy-arm64.json ]]; then
-            echo "summary=Scan failed - no results" >> "$GITHUB_OUTPUT"
+          ARCH=arm64
+          RESULT_FILE="trivy-${ARCH}.json"
+
+          # An unusable scan result is reported separately and never counted as zero findings.
+          invalid_result() {
+            local reason="$1"
+            local summary="❌ Scan result invalid - findings unknown"
+            echo "summary=${summary}" >> "$GITHUB_OUTPUT"
+            echo "::warning title=Trivy scan invalid (${ARCH})::${reason}"
+            {
+              echo "### Trivy Scan Results (${ARCH})"
+              echo "${summary}: ${reason}"
+            } >> "$GITHUB_STEP_SUMMARY"
+            if [[ "${ENFORCE_GATE}" == "true" ]]; then
+              exit 1
+            fi
             exit 0
+          }
+
+          if [[ ! -s "$RESULT_FILE" ]]; then
+            invalid_result "no scan result file was produced"
           fi
 
-          CRITICAL=$(jq '[.Results[]?.Vulnerabilities[]? | select(.Severity == "CRITICAL")] | length' trivy-arm64.json 2>/dev/null || echo 0)
-          HIGH=$(jq '[.Results[]?.Vulnerabilities[]? | select(.Severity == "HIGH")] | length' trivy-arm64.json 2>/dev/null || echo 0)
+          if ! jq -e '
+            type == "object" and has("SchemaVersion")
+            and ((.Results // []) | type == "array")
+            and all((.Results // [])[]; ((.Vulnerabilities // []) | type == "array"))
+          ' "$RESULT_FILE" > /dev/null 2>&1; then
+            invalid_result "result file is not a valid Trivy JSON report"
+          fi
+
+          CRITICAL=$(jq '[.Results[]?.Vulnerabilities[]? | select(.Severity == "CRITICAL")] | length' "$RESULT_FILE")
+          HIGH=$(jq '[.Results[]?.Vulnerabilities[]? | select(.Severity == "HIGH")] | length' "$RESULT_FILE")
 
           if (( CRITICAL == 0 && HIGH == 0 )); then
             SUMMARY="✅ No HIGH/CRITICAL vulnerabilities found"
@@ -387,10 +461,10 @@ jobs:
           echo "$SUMMARY"
 
           # Also output table to logs for visibility
-          echo "### Trivy Scan Results (arm64)" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Trivy Scan Results (${ARCH})" >> "$GITHUB_STEP_SUMMARY"
           if (( CRITICAL > 0 || HIGH > 0 )); then
             echo '```' >> "$GITHUB_STEP_SUMMARY"
-            jq -r '.Results[]?.Vulnerabilities[]? | select(.Severity == "CRITICAL" or .Severity == "HIGH") | "\(.Severity)\t\(.VulnerabilityID)\t\(.PkgName)\t\(.InstalledVersion)"' trivy-arm64.json 2>/dev/null | head -20 >> "$GITHUB_STEP_SUMMARY" || true
+            jq -r '[.Results[]?.Vulnerabilities[]? | select(.Severity == "CRITICAL" or .Severity == "HIGH")] | .[:20][] | "\(.Severity)\t\(.VulnerabilityID)\t\(.PkgName)\t\(.InstalledVersion)"' "$RESULT_FILE" >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
           else
             echo "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"
@@ -466,10 +540,20 @@ jobs:
           '
 
       - name: Push arm64 image
+        id: push
         if: github.event.inputs.push != 'false'
         run: |
           VERSION="${{ steps.build.outputs.version }}"
-          docker push "${IMAGE_NAME}:${VERSION}-arm64"
+          PUSH_LOG="$(mktemp)"
+          trap 'rm -f "${PUSH_LOG}"' EXIT
+          docker push "${IMAGE_NAME}:${VERSION}-arm64" | tee "${PUSH_LOG}"
+          # create-manifest pins this digest, so a concurrent push of the same arch tag cannot end up in the manifest.
+          DIGEST="$(grep -oE 'digest: sha256:[0-9a-f]{64}' "${PUSH_LOG}" | tail -n 1 | cut -d' ' -f2)"
+          if [[ -z "${DIGEST}" ]]; then
+            echo "Could not read the pushed digest from docker push output" >&2
+            exit 1
+          fi
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
 
   create-manifest:
     name: Create multi-arch manifest
@@ -477,6 +561,10 @@ jobs:
     timeout-minutes: 30
     needs: [build-amd64, build-arm64]
     if: always() && needs.build-amd64.result == 'success' && needs.build-arm64.result == 'success' && github.event.inputs.push != 'false'
+    # Shared with create-release: Docker Hub tags and pruning must not run in two branches at once.
+    concurrency:
+      group: docker-hub-publish
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.manifest.outputs.version }}
@@ -895,6 +983,9 @@ jobs:
     timeout-minutes: 15
     needs: [build-amd64, build-arm64, create-manifest]
     if: always() && needs.build-amd64.result == 'success' && needs.build-arm64.result == 'success' && needs.create-manifest.result == 'success' && github.event.inputs.push != 'false' && github.event.inputs.dev_image != 'true'
+    concurrency:
+      group: docker-hub-publish
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -907,9 +998,10 @@ jobs:
           PROMOTE_LATEST: ${{ needs.create-manifest.outputs.promote_latest }}
           TRIVY_AMD64: ${{ needs.build-amd64.outputs.trivy_summary }}
           TRIVY_ARM64: ${{ needs.build-arm64.outputs.trivy_summary }}
+          FORCE_RETAG: ${{ github.event.inputs.force_retag }}
         with:
           # Prefer a dedicated PAT/fine-grained token when available. Creating
-          # or moving release tags for commits that modify workflow files can
+          # release tags for commits that modify workflow files can
           # require workflows:write in addition to contents:write, which the
           # default GITHUB_TOKEN does not reliably provide.
           github-token: ${{ secrets.RELEASE_TOKEN != '' && secrets.RELEASE_TOKEN || github.token }}
@@ -1164,65 +1256,63 @@ jobs:
               '**Source:** [Ubiquiti Downloads](https://ui.com/download/software/unifi-os-server)'
             ].join('\n');
 
-            // --- Idempotency: move the release tag before upserting the release ---
-            async function upsertTag() {
-              const ref = `tags/${tagName}`;
-              let existingRef;
-              try {
-                const { data } = await github.rest.git.getRef({
+            // Release tags are never moved automatically; FORCE_RETAG is the explicit admin path.
+            async function resolveTagCommit(ref) {
+              let object = ref.object;
+              while (object.type === 'tag') {
+                const { data } = await github.rest.git.getTag({
                   owner: context.repo.owner,
                   repo: context.repo.repo,
-                  ref
+                  tag_sha: object.sha
                 });
-                existingRef = data;
+                object = data.object;
+              }
+              return object.sha;
+            }
+
+            // Returns true when the tag already exists at the expected commit.
+            async function checkExistingTag() {
+              let ref;
+              try {
+                ({ data: ref } = await github.rest.git.getRef({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  ref: `tags/${tagName}`
+                }));
               } catch (e) {
                 if (e.status === 404) {
-                  // Tag does not exist → create it
-                  await github.rest.git.createRef({
-                    owner: context.repo.owner,
-                    repo: context.repo.repo,
-                    ref: `refs/tags/${tagName}`,
-                    sha
-                  });
-                  console.log(`Created tag ${tagName} -> ${sha}`);
-                  return;
+                  return false;
                 }
                 throw e;
               }
 
-              // Tag exists — check if it already points to the current commit
-              if (existingRef.object.sha === sha) {
-                console.log(`Tag ${tagName} already at ${sha} (no update needed)`);
-                return;
+              const tagCommit = await resolveTagCommit(ref);
+              if (tagCommit === sha) {
+                console.log(`Tag ${tagName} already at ${sha}`);
+                return true;
               }
 
-              // Tag points to a different commit → try to move it.
-              // This will fail with 403 if tag protection rules/rulesets block it.
-              console.log(`Tag ${tagName} at ${existingRef.object.sha}, moving to ${sha}...`);
-              try {
-                await github.rest.git.updateRef({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  ref: `tags/${tagName}`,
-                  sha,
-                  force: true
-                });
-                console.log(`Moved tag ${tagName} -> ${sha}`);
-              } catch (e) {
-                if (e.status === 403 || e.status === 422) {
-                  throw new Error(
-                    `Cannot move tag ${tagName}: ${e.message}. ` +
-                    'Idempotent replacement requires the release tag to point at the current workflow commit. ' +
-                    'Remove the tag protection rule for v* tags or use RELEASE_TOKEN with permission to update release tags.'
-                  );
-                } else {
-                  throw e;
-                }
+              if (process.env.FORCE_RETAG !== 'true') {
+                throw new Error(
+                  `Tag ${tagName} points at ${tagCommit}, not at ${sha}. ` +
+                  'Release tags are never moved automatically. Re-run from the tagged commit, ' +
+                  'or dispatch with force_retag=true after reviewing the published image digest.'
+                );
               }
+
+              console.warn(`force_retag: moving ${tagName} from ${tagCommit} to ${sha}`);
+              await github.rest.git.updateRef({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                ref: `tags/${tagName}`,
+                sha,
+                force: true
+              });
+              return true;
             }
 
             try {
-              await upsertTag();
+              await checkExistingTag();
             } catch (error) {
               rethrowWithReleasePermissionHint(error);
             }
@@ -1276,6 +1366,7 @@ jobs:
                   repo: context.repo.repo,
                   release_id: existingRelease.id,
                   tag_name: tagName,
+                  target_commitish: sha,
                   name: releaseName,
                   body: body,
                   draft: false,
@@ -1316,6 +1407,7 @@ jobs:
                   repo: context.repo.repo,
                   release_id: retryRelease.id,
                   tag_name: tagName,
+                  target_commitish: sha,
                   name: releaseName,
                   body: body,
                   draft: false,

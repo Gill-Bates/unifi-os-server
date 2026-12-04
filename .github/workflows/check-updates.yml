@@ -34,7 +34,6 @@ jobs:
     timeout-minutes: 10
     outputs:
       new_version_available: ${{ steps.check.outputs.new_version_available }}
-      api_available: ${{ steps.check.outputs.api_available }}
       current_version: ${{ steps.check.outputs.current_version }}
       latest_version: ${{ steps.check.outputs.latest_version }}
       url_x64: ${{ steps.check.outputs.url_x64 }}
@@ -44,19 +43,28 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          fetch-depth: 0
           persist-credentials: false
 
-      - name: Get current version from git tags
+      - name: Get published version from GitHub Releases
         id: current
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
-          # Get latest version tag (vX.Y.Z format)
-          CURRENT_VERSION=$(git tag -l 'v*' | sort -V | tail -1 | sed 's/^v//' || true)
+          set -Eeuo pipefail
+
+          # A bare git tag is no proof of publication; only a non-draft,
+          # non-prerelease release counts. A read failure fails the job.
+          TAGS=$(gh api --paginate "repos/${REPO}/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
+
+          CURRENT_VERSION=$(grep -E '^v[0-9]+(\.[0-9]+){2,3}$' <<< "$TAGS" | sed 's/^v//' | sort -V | tail -n 1 || true)
           if [[ -z "$CURRENT_VERSION" ]]; then
             CURRENT_VERSION="n/a"
-            echo "No version tags found"
+            echo "No published release found"
           else
-            echo "Current version from tags: $CURRENT_VERSION"
+            echo "Current published version: $CURRENT_VERSION"
           fi
           echo "version=$CURRENT_VERSION" >> "$GITHUB_OUTPUT"
 
@@ -86,21 +94,13 @@ jobs:
             --retry 3 \
             --retry-all-errors \
             "$DOWNLOAD_API_URL"); then
-            echo "::warning::Ubiquiti API request failed (timeout/network/server). Skipping this run."
-            write_output api_available "false"
-            write_output version ""
-            write_output url_x64 ""
-            write_output url_arm64 ""
-            exit 0
+            echo "::error::Ubiquiti API request failed; no version decision possible"
+            exit 1
           fi
 
           if ! jq -e '.downloads | type == "array"' >/dev/null <<< "$RESPONSE"; then
-            echo "::warning::Unexpected Ubiquiti API response format. Skipping this run."
-            write_output api_available "false"
-            write_output version ""
-            write_output url_x64 ""
-            write_output url_arm64 ""
-            exit 0
+            echo "::error::Unexpected Ubiquiti API response format"
+            exit 1
           fi
 
           LATEST_ROW=$(
@@ -121,12 +121,8 @@ jobs:
           )
 
           if [[ -z "$LATEST_ROW" ]]; then
-            echo "::warning::No complete x64/arm64 Linux release found. Skipping this run."
-            write_output api_available "false"
-            write_output version ""
-            write_output url_x64 ""
-            write_output url_arm64 ""
-            exit 0
+            echo "::error::No complete x64/arm64 Linux release found in Ubiquiti API response"
+            exit 1
           fi
 
           IFS=$'\t' read -r VERSION URL_X64 URL_ARM64 <<< "$LATEST_ROW"
@@ -150,7 +146,6 @@ jobs:
           echo "Found x64 URL: $URL_X64"
           echo "Found arm64 URL: $URL_ARM64"
 
-          write_output api_available "true"
           write_output version "$VERSION"
           write_output url_x64 "$URL_X64"
           write_output url_arm64 "$URL_ARM64"
@@ -159,7 +154,6 @@ jobs:
         id: check
         env:
           CURRENT: ${{ steps.current.outputs.version }}
-          API_AVAILABLE: ${{ steps.latest.outputs.api_available }}
           LATEST: ${{ steps.latest.outputs.version }}
           URL_X64: ${{ steps.latest.outputs.url_x64 }}
           URL_ARM64: ${{ steps.latest.outputs.url_arm64 }}
@@ -167,33 +161,27 @@ jobs:
         run: |
           set -Eeuo pipefail
 
+          # shellcheck source=docker/lib/registry-version.sh
+          source docker/lib/registry-version.sh
+
           set_output() {
             local key="$1"
             local value="$2"
             printf '%s=%s\n' "$key" "$value" >> "$GITHUB_OUTPUT"
           }
 
-          echo "API metadata available: $API_AVAILABLE"
           echo "Current version: $CURRENT"
           echo "Latest version: $LATEST"
           echo "Force build: $FORCE"
 
-          set_output api_available "$API_AVAILABLE"
           set_output current_version "$CURRENT"
           set_output latest_version "$LATEST"
           set_output url_x64 "$URL_X64"
           set_output url_arm64 "$URL_ARM64"
 
-          if [[ "$API_AVAILABLE" != "true" ]]; then
-            echo "::warning::Skipping version comparison because Ubiquiti API metadata is unavailable"
-            set_output new_version_available "false"
-            exit 0
-          fi
-
           if [[ -z "$LATEST" || -z "$URL_X64" || -z "$URL_ARM64" ]]; then
-            echo "::warning::Could not determine complete latest release metadata"
-            set_output new_version_available "false"
-            exit 0
+            echo "::error::Incomplete latest release metadata"
+            exit 1
           fi
 
           if [[ "$FORCE" == "true" ]]; then
@@ -209,23 +197,16 @@ jobs:
             exit 0
           fi
 
-          if [[ "$CURRENT" != "$LATEST" ]]; then
-            NEWER=$(printf '%s\n%s\n' "$CURRENT" "$LATEST" | sort -V | tail -1)
-            if [[ "$NEWER" == "$LATEST" && "$NEWER" != "$CURRENT" ]]; then
-              echo "New version available: $LATEST (current: $CURRENT)"
-              set_output new_version_available "true"
-            else
-              echo "Current version is up to date or newer"
-              set_output new_version_available "false"
-            fi
+          if [[ "$CURRENT" != "$LATEST" ]] && version_ge "$LATEST" "$CURRENT"; then
+            echo "New version available: $LATEST (current: $CURRENT)"
+            set_output new_version_available "true"
           else
-            echo "Already at latest version"
+            echo "Current version is up to date or newer"
             set_output new_version_available "false"
           fi
 
       - name: Create summary
         env:
-          API_AVAILABLE: ${{ steps.check.outputs.api_available }}
           CURRENT_VERSION: ${{ steps.check.outputs.current_version }}
           LATEST_VERSION: ${{ steps.check.outputs.latest_version }}
           NEW_VERSION_AVAILABLE: ${{ steps.check.outputs.new_version_available }}
@@ -242,15 +223,9 @@ jobs:
             echo ""
             echo "| Property | Value |"
             echo "|----------|-------|"
-            echo "| API Metadata Available | ${API_AVAILABLE} |"
             echo "| Current Version | ${CURRENT_VERSION} |"
             echo "| Latest Version | ${LATEST_VERSION} |"
             echo "| Update Available | ${NEW_VERSION_AVAILABLE} |"
-
-            if [[ "${API_AVAILABLE}" != "true" ]]; then
-              echo ""
-              echo "API request to Ubiquiti timed out or failed. This run was skipped safely."
-            fi
 
             if [[ "${NEW_VERSION_AVAILABLE}" == "true" ]]; then
               echo ""
