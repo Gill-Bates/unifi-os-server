@@ -97,7 +97,15 @@ function htmlToMarkdown(html) {
   let skipUntil = null;
   let last = 0;
 
-  const endLine = () => { if (out && !out.endsWith('\n')) out += '\n'; };
+  // Every frame ends up closed, so no text path can leave unescaped Markdown behind.
+  function closeAllFrames() {
+    while (frames.length) closeFrame(frames.pop());
+  }
+
+  const endLine = () => {
+    closeAllFrames();
+    if (out && !out.endsWith('\n')) out += '\n';
+  };
   const endBlock = () => { endLine(); if (out && !out.endsWith('\n\n')) out += '\n'; };
 
   const endsWithMarker = () => /(?:^|\n) *(?:-|\d+\.) $/.test(out);
@@ -119,10 +127,8 @@ function htmlToMarkdown(html) {
       return;
     }
     const collapsed = decodeEntities(raw).replace(/[\s\u00a0]+/g, ' ');
-    if (frames.some((frame) => frame.code)) {
-      out += collapsed;
-      return;
-    }
+    const codeFrame = frames.find((frame) => frame.code);
+    if (codeFrame) codeFrame.raw += collapsed;
     const text = escapeMarkdown(collapsed);
     out += /(?:^|\n) *(?:(?:-|\d+\.) )?$/.test(out)
       ? text.trimStart().replace(/^(#{1,6}(?=\s|$)|[+-](?=\s|$)|\d+[.)](?=\s|$)|[-=]+(?=\s*$))/, '\\$1')
@@ -142,7 +148,7 @@ function htmlToMarkdown(html) {
   }
 
   function closeFrame(frame) {
-    const inner = out.slice(frame.start);
+    const inner = frame.code ? frame.raw : out.slice(frame.start);
     if (!inner.trim()) {
       return;
     }
@@ -171,7 +177,7 @@ function htmlToMarkdown(html) {
 
   function popFrame(tag) {
     const index = frames.map((frame) => frame.tag).lastIndexOf(tag);
-    if (index >= 0) closeFrame(frames.splice(index)[0]);
+    if (index >= 0) frames.splice(index).reverse().forEach(closeFrame);
   }
 
   function openTag(tag, attributes) {
@@ -181,7 +187,7 @@ function htmlToMarkdown(html) {
       startBlock();
       pre = { buf: '' };
     } else if (tag === 'code') {
-      frames.push({ tag, start: out.length, code: true });
+      frames.push({ tag, start: out.length, code: true, raw: '' });
     } else if (tag === 'br') {
       out += '\n';
     } else if (tag === 'ul' || tag === 'ol') {
@@ -243,6 +249,7 @@ function htmlToMarkdown(html) {
   if (skipUntil === null) {
     addText(source.slice(last));
   }
+  closeAllFrames();
   if (pre) finishPre();
 
   return out

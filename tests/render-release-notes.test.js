@@ -170,9 +170,37 @@ test('a literal exclamation mark never turns a link into an image', () => {
   assert.equal(htmlToMarkdown('<p>!<a href="https://a">x</a></p>'), '\\![x](https://a/)');
 });
 
+// Reports raw Markdown constructs outside code spans; an odd number of backslashes escapes the next character.
+function unescapedMarkdown(markdown) {
+  const outside = markdown.replace(/(?<!\\)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g, '');
+  const unescaped = /(?:^|[^\\])(?:\\\\)*(?:!\[|\]\(|<[a-z]+:|<[a-z]+>)|^ {0,3}\[[^\]]*\]:/m;
+  return unescaped.test(outside);
+}
+
+test('unclosed or nested inline markup never lets raw Markdown through', () => {
+  const evil = '![x](https://evil/i.png)';
+  for (const html of [
+    `<p><code>${evil}</p>`,
+    `<p><b><code>${evil}</b></p>`,
+    '<p><code><https://evil> [r]: https://e</p>',
+    `<p><code>${evil}</p><p>next ${evil}</p>`,
+    `<p><b>${evil}`,
+    `<p><i>${evil} <b><code>[r]: https://e`,
+    `<ul><li><code>${evil}</li></ul>`,
+    `<p>\\${evil}</p>`
+  ]) {
+    const md = htmlToMarkdown(html);
+    assert.equal(unescapedMarkdown(md), false, `${html} -> ${md}`);
+  }
+  assert.equal(unescapedMarkdown('\\\\![x'), true, 'even backslashes do not escape');
+  assert.equal(unescapedMarkdown('\\![x'), false);
+  assert.equal(htmlToMarkdown('<p><code>![x](u)</p>'), '`![x](u)`');
+  assert.equal(htmlToMarkdown('<p><a href="https://a">![x](u)</p>'), '[!\\[x\\](u)](https://a/)');
+});
+
 test('unknown, unclosed and mismatched markup degrades to readable text', () => {
   assert.equal(htmlToMarkdown('<custom-x>kept</custom-x> <section>also</section>'), 'kept also');
-  assert.equal(htmlToMarkdown('<p>1 < 2 <b>open'), '1 \\< 2 open');
+  assert.equal(htmlToMarkdown('<p>1 < 2 <b>open'), '1 \\< 2 **open**');
   assert.equal(htmlToMarkdown('<p>a</i></b>b</p>'), 'ab');
   assert.equal(htmlToMarkdown(undefined), '');
   assert.equal(htmlToMarkdown(null), '');

@@ -1305,7 +1305,7 @@ validate_runtime_image() {
     # not having settled yet), even though the service comes up moments later.
     log "Check 2/5: Verifying critical services..."
     local service_timeout=180
-    local -a pending_services=("unifi-core" "nginx" "mongodb" "postgresql@*")
+    local -a pending_services=("unifi-core" "unifi" "nginx" "mongodb" "rabbitmq-server" "postgresql@*")
     local s_started=$SECONDS
     local s_elapsed=0
     local s_interval=2
