@@ -8,8 +8,8 @@ const SHA256_RE = /^[0-9a-f]{64}$/;
 const SAFE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 function assertExpected(expected, required = []) {
-  if (!Array.isArray(expected) || expected.length === 0) {
-    throw new TypeError('expected assets must be a non-empty array');
+  if (!Array.isArray(expected)) {
+    throw new TypeError('expected assets must be an array');
   }
   const names = new Set();
   for (const asset of expected) {

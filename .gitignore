@@ -12,3 +12,5 @@ full_codebase*
 .omc/
 .omx/
 .vscode/
+.agents/COORDINATOR.md
+.agents/OPEN_TASKS.md

@@ -1,4 +1,9 @@
+# .github/workflows/docker-build.yml — Build and publish images; related: ci.yml, check-updates.yml.
 name: Build & Push Docker Image
+run-name: docker-build-${{ github.run_number }}
+
+permissions:
+  contents: read
 
 on:
   workflow_dispatch:
@@ -1094,8 +1099,7 @@ jobs:
               publication = await planPublication({
                 client,
                 tagName,
-                assets: reportAssets,
-                requiredNames: Object.keys(trivy).map((arch) => `trivy-${arch}.json`)
+                assets: reportAssets
               });
               if (publication.plan.action !== 'published-complete') {
                 await checkExistingTag();

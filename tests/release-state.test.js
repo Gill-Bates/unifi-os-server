@@ -83,10 +83,15 @@ test('malformed expected assets are rejected', () => {
   assert.throws(() => planRelease({ release: null, expected: [expected[0], expected[0]] }), TypeError);
 });
 
-test('an empty expected list is rejected for every release state', () => {
-  assert.throws(() => planRelease({ release: null, expected: [] }), TypeError);
-  assert.throws(() => planRelease({ release: { draft: true, assets: [] }, expected: [] }), TypeError);
-  assert.throws(() => findAssetProblems([], []), TypeError);
+test('optional assets may be empty without bypassing release-state checks', () => {
+  assert.equal(planRelease({ release: null, expected: [] }).action, 'create');
+  const draft = planRelease({ release: { draft: true, assets: good() }, expected: [] });
+  assert.deepEqual([draft.action, draft.upload, draft.remove], ['resume-draft', [], good()]);
+  assert.equal(planRelease({ release: { draft: false, assets: [] }, expected: [] }).action, 'published-complete');
+  assert.equal(planRelease({ release: { draft: false, assets: good() }, expected: [] }).action, 'published-mismatch');
+  assert.deepEqual(findAssetProblems([], []), []);
+  assert.throws(() => planRelease({ release: null, expected: [], required: [expected[0].name] }), /required asset/);
+  assert.throws(() => planRelease({ release: null, expected: null }), TypeError);
 });
 
 test('unsafe names and zero-byte files are rejected', () => {

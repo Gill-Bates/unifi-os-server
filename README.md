@@ -14,8 +14,12 @@
 </p>
 
 <p align="center">
+  Independent community packaging; not affiliated with, endorsed by, or sponsored by Ubiquiti Inc.
+</p>
+
+<p align="center">
   <a href="https://github.com/Gill-Bates/unifi-os-server/releases">
-    <img src="https://img.shields.io/github/v/tag/Gill-Bates/unifi-os-server?label=version&color=blue" alt="Latest Version">
+    <img src="https://img.shields.io/github/v/release/Gill-Bates/unifi-os-server?label=version&color=blue" alt="Latest Release">
   </a>
   <a href="https://github.com/Gill-Bates/unifi-os-server/actions/workflows/docker-build.yml">
     <img src="https://github.com/Gill-Bates/unifi-os-server/actions/workflows/docker-build.yml/badge.svg" alt="Docker Build">
@@ -36,11 +40,176 @@ This repository provides a Docker Compose setup for running **UniFi OS Server** 
 
 The image is built from the official UniFi OS Server software distributed by Ubiquiti. The included Compose file contains the required runtime settings for systemd, persistent storage, capabilities, temporary filesystems, and exposed ports.
 
-For normal use, start with:
+---
 
-```text
-docker-compose.yaml
+## Requirements
+
+| Resource | Requirement |
+|---|---|
+| Host | Linux with cgroup v2 |
+| Container runtime | Docker Engine with the Docker Compose plugin |
+| Architecture | `amd64` or `arm64` |
+| Memory | At least 2 GB available to the container; 3 GB or more recommended |
+| Storage | At least 10 GB free at installation, with persistent storage for UniFi data |
+| Network | Free host ports for the mappings in [Ports](#ports) |
+| Download tool | Git to clone this repository |
+
+Check Docker Compose availability:
+
+```bash
+docker compose version
 ```
+
+---
+
+## Quick Start
+
+### 1. Clone the repository
+
+```bash
+git clone https://github.com/Gill-Bates/unifi-os-server.git
+cd unifi-os-server
+```
+
+### 2. Create persistent data directories
+
+```bash
+mkdir -p data/{persistent,var-log,data,srv,var-lib-unifi,var-lib-postgresql,var-lib-mongodb,etc-rabbitmq-ssl}
+```
+
+### 3. Configure `UOS_SYSTEM_IP`
+
+Replace `REPLACE_WITH_YOUR_HOST_IP` below with the actual IP address or DNS name that your UniFi devices can reach. Run this in the new checkout to create `.env` next to `docker-compose.yaml`:
+
+```bash
+printf 'UOS_SYSTEM_IP=%s\n' 'REPLACE_WITH_YOUR_HOST_IP' > .env
+```
+
+This setting is recommended for reliable device adoption; the container can start without it.
+
+### 4. Start UniFi OS Server
+
+```bash
+docker compose up -d
+docker compose ps
+```
+
+### 5. Open the web interface
+
+Open `https://<server-ip>:11443`, replacing `<server-ip>` with your reachable server address.
+
+---
+
+## Updating
+
+Pull the latest image and recreate the container:
+
+```bash
+docker compose pull
+docker compose up -d
+```
+
+Persistent data under `./data/...` remains intact.
+
+---
+
+## Stopping
+
+Stop the container:
+
+```bash
+docker compose down
+```
+
+This does not delete persistent data.
+
+---
+
+## Troubleshooting
+
+Follow the container logs first (press Ctrl-C to stop following):
+
+```bash
+docker compose logs -f
+```
+
+Then run the built-in diagnostic tool:
+
+```bash
+docker exec -it unifi-os-server diagnostics
+```
+
+It checks services, databases, ports, disk space, volume mounts, and recent journal errors. Exit code `0` means all checks passed, `1` means warnings or failures, `2` means required tools are missing. `diagnostics --help` lists the options; colour can be disabled with `NO_COLOR=1`.
+
+For issues the tool doesn't resolve:
+
+| Symptom | What to check |
+|---|---|
+| Device adoption fails | `UOS_SYSTEM_IP` set and reachable; `8080/tcp`, `3478/udp` not blocked by firewall or NAT |
+| Web interface unreachable | `docker compose ps`; `ss -tulpen \| grep 11443` |
+
+---
+
+## Runtime Settings
+
+The provided `docker-compose.yaml` already includes the required runtime settings.
+
+| Setting | Value | Why it's needed |
+|---|---|---|
+| `cgroup` | `host` | systemd requires access to the host cgroup hierarchy |
+| `cap_add` | `NET_RAW`, `NET_ADMIN` | Required for network configuration and device adoption |
+| `tmpfs` | `/run`, `/run/lock`, `/tmp`, `/var/opt/unifi/tmp` | systemd and UniFi services need writable in-memory paths at startup |
+| `volumes` | `/sys/fs/cgroup:/sys/fs/cgroup:rw` | Direct cgroup mount required by systemd inside the container |
+| `volumes` | `./data/...` | Persistent storage — data survives container recreation |
+| `stop_signal` | `SIGRTMIN+3` | Tells systemd to shut down cleanly instead of being force-killed |
+
+> Do not remove these settings unless you know exactly which UniFi OS component no longer needs them.
+
+---
+
+## Important Environment Variables
+
+The supplied Compose file passes the following variables from your shell or the root `./.env` file into the container. `docker/build.env` configures `docker/build.sh` when building images; it is separate from the Compose runtime configuration.
+
+| Variable | Default | Usage | Description |
+|---|:---:|:---:|---|
+| `UOS_SYSTEM_IP` | — | Recommended for reliable adoption | Address (hostname or IP) that UniFi devices use to reach this server. Example: `unifi.example.com` |
+| `UOS_SHOW_JOURNAL` | `false` | Optional | Forward the full systemd journal to `docker logs`. Set to `true` for verbose service logs. |
+| `HARDWARE_PLATFORM` | — | Synology only | Set to `synology` to enable Synology-specific runtime patches. |
+
+### Advanced Configuration
+
+The instance identifier is generated on first start and persisted in `/data/uos_uuid`. The supplied Compose setup keeps it across container recreation through `./data/data`.
+
+| Variable | Default | Description |
+|---|---|---|
+| `UOS_UUID` | Generated | Optional fixed identifier used only when `/data/uos_uuid` does not yet exist. Must match `xxxxxxxx-xxxx-5xxx-[89ab]xxx-xxxxxxxxxxxx`; an invalid value aborts initialization. |
+
+To supply `UOS_UUID`, add this entry to the existing `services.unifi-os-server.environment` mapping in `docker-compose.yaml`, then set `UOS_UUID` in `./.env` or your shell before the first start:
+
+```yaml
+UOS_UUID: ${UOS_UUID:-}
+```
+
+An entry in `.env` alone is not passed to the container for this variable. An existing persisted identifier takes precedence.
+
+---
+
+## Ports
+
+The Compose file already defines the required port mappings.
+
+Commonly used ports:
+
+| Port | Protocol | Required | Purpose |
+|---:|:---:|:---:|---|
+| `11443` | TCP | ✔ | UniFi OS web interface |
+| `8080` | TCP | ✔ | Device communication |
+| `8443` | TCP | | UniFi Network application |
+| `3478` | UDP | ✔ | STUN and adoption |
+| `10003` | UDP | ✔ | Device discovery |
+
+Optional services may expose additional ports depending on your UniFi setup. Unused optional mappings can be removed from `docker-compose.yaml`.
 
 ---
 
@@ -49,27 +218,13 @@ docker-compose.yaml
 > [!WARNING]
 > Trivy scans may report **HIGH** or **CRITICAL** vulnerabilities in this image.
 >
-> This project packages the official UniFi OS Server software from Ubiquiti. Many findings originate from upstream vendor components and cannot be fixed directly in this repository.
->
-> Security fixes must come from Ubiquiti upstream releases and can only be included here after a new upstream version is available.
->
-> *Update Jun 10, 2026:
-> We have reviewed the information you provided and discussed the findings internally with our development team. The issue has been reported to the responsible teams, and fixes for the affected packages are planned for a future UniFi OS Server release.*
+> Findings in upstream vendor components require fixes from Ubiquiti; those fixes can be included here once an updated upstream release is available.
+
 ---
 
-## Requirements
+## Disclaimer
 
-- Linux host
-- Docker Engine
-- Docker Compose plugin
-- Free host ports for UniFi OS Server
-- Persistent storage for UniFi data
-
-Check Docker Compose availability:
-
-```bash
-docker compose version
-```
+UniFi and Ubiquiti are trademarks or registered trademarks of Ubiquiti Inc.
 
 ---
 
@@ -160,147 +315,6 @@ flowchart TB
 ```
 
 </details>
-
----
-
-## Quick Start
-
-### 1. Clone or enter the project directory
-
-```bash
-cd unifi-os-server
-```
-
-### 2. Create persistent data directories
-
-```bash
-mkdir -p data/{persistent,var-log,data,srv,var-lib-unifi,var-lib-postgresql,var-lib-mongodb,etc-rabbitmq-ssl}
-```
-
-### 3. Configure `UOS_SYSTEM_IP`
-
-Set the address that UniFi devices should use to reach this server. The Compose file reads it from the environment, so a `.env` file next to `docker-compose.yaml` is enough:
-
-```dotenv
-UOS_SYSTEM_IP=unifi.example.com
-```
-
-Alternatively edit the value directly in `docker-compose.yaml`:
-
-```yaml
-environment:
-  UOS_SYSTEM_IP: unifi.example.com
-```
-
-You can use either a DNS name or an IP address.
-
-### 4. Start UniFi OS Server
-
-```bash
-docker compose up -d
-```
-
-### 5. Open the web interface
-
-```text
-https://<your-host>:11443
-```
-
----
-
-## Runtime Settings
-
-The provided `docker-compose.yaml` already includes the required runtime settings.
-
-| Setting | Value | Why it's needed |
-|---|---|---|
-| `cgroup` | `host` | systemd requires access to the host cgroup hierarchy |
-| `cap_add` | `NET_RAW`, `NET_ADMIN` | Required for network configuration and device adoption |
-| `tmpfs` | `/run`, `/run/lock`, `/tmp`, `/var/opt/unifi/tmp` | systemd and UniFi services need writable in-memory paths at startup |
-| `volumes` | `/sys/fs/cgroup:/sys/fs/cgroup:rw` | Direct cgroup mount required by systemd inside the container |
-| `volumes` | `./data/...` | Persistent storage — data survives container recreation |
-| `stop_signal` | `SIGRTMIN+3` | Tells systemd to shut down cleanly instead of being force-killed |
-
-> Do not remove these settings unless you know exactly which UniFi OS component no longer needs them.
-
----
-
-## Important Environment Variables
-
-| Variable | Default | Required | Description |
-|---|:---:|:---:|---|
-| `UOS_SYSTEM_IP` | — | ✔ | Address (hostname or IP) that UniFi devices use to reach this server. Example: `unifi.example.com` |
-| `UOS_SHOW_JOURNAL` | `false` | | Forward the full systemd journal to `docker logs`. Set to `true` for verbose service logs. |
-| `UOS_UUID` | auto | | Fixed UUIDv5 identifier for this instance. Useful when the identity must survive container recreation without a persistent `/data` mount. Must match format `xxxxxxxx-xxxx-5xxx-[89ab]xxx-xxxxxxxxxxxx`. An invalid value aborts startup. |
-| `HARDWARE_PLATFORM` | — | | Set to `synology` to enable Synology-specific runtime patches. Only required on Synology hardware. |
-
----
-
-## Ports
-
-The Compose file already defines the required port mappings.
-
-Commonly used ports:
-
-| Port | Protocol | Required | Purpose |
-|---:|:---:|:---:|---|
-| `11443` | TCP | ✔ | UniFi OS web interface |
-| `8080` | TCP | ✔ | Device communication |
-| `8443` | TCP | | UniFi Network application |
-| `3478` | UDP | ✔ | STUN and adoption |
-| `10003` | UDP | ✔ | Device discovery |
-
-Optional services may expose additional ports depending on your UniFi setup. Unused optional mappings can be removed from `docker-compose.yaml`.
-
----
-
-## Updating
-
-Pull the latest image and recreate the container:
-
-```bash
-docker compose pull
-docker compose up -d
-```
-
-Persistent data under `./data/...` remains intact.
-
----
-
-## Stopping
-
-Stop the container:
-
-```bash
-docker compose down
-```
-
-This does not delete persistent data.
-
----
-
-## Troubleshooting
-
-Start with the built-in diagnostic tool — it covers most common failure scenarios:
-
-```bash
-docker exec -it <container_name> diagnostics
-```
-
-It checks services, databases, ports, disk space, volume mounts, and recent journal errors. Exit code `0` means all checks passed, `1` means warnings or failures, `2` means required tools are missing. `diagnostics --help` lists the options; colour can be disabled with `NO_COLOR=1`.
-
-For issues the tool doesn't resolve:
-
-| Symptom | What to check |
-|---|---|
-| Device adoption fails | `UOS_SYSTEM_IP` set and reachable; `8080/tcp`, `3478/udp` not blocked by firewall or NAT |
-| Web interface unreachable | `docker compose ps`; `docker compose logs -f`; `ss -tulpen \| grep 11443` |
-
----
-
-## Disclaimer
-
-This project is not affiliated with, endorsed by, or sponsored by Ubiquiti Inc. UniFi and Ubiquiti are trademarks or registered trademarks of Ubiquiti Inc.
 
 ---
 

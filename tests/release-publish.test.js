@@ -154,14 +154,70 @@ test('a draft whose API digest lies is caught by hashing the downloaded bytes', 
   assert.ok(!kinds(client).includes('publish'));
 });
 
-test('an empty asset list or a missing required report never publishes', async () => {
+test('a missing explicitly required report never publishes, even with no assets', async () => {
   const client = fakeClient();
-  await assert.rejects(publishRelease({ client, tagName: 'v5.1.42', params, assets: [] }), TypeError);
+  await assert.rejects(
+    publishRelease({ client, tagName: 'v5.1.42', params, assets: [], requiredNames: [assets[0].name] }),
+    /trivy-amd64\.json/
+  );
   await assert.rejects(
     publishRelease({ client, tagName: 'v5.1.42', params, assets: [assets[0]], requiredNames: assets.map((a) => a.name) }),
     /trivy-arm64\.json/
   );
   assert.deepEqual(kinds(client), []);
+});
+
+test('workflow publishes only validated optional reports and renders unavailable scans as Unknown', async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const workflow = fs.readFileSync(path.join(__dirname, '../.github/workflows/docker-build.yml'), 'utf8');
+  const script = workflow.split('      - name: Publish GitHub Release (draft first)')[1]
+    .split('          script: |\n')[1].split('\n  prune-registry:')[0]
+    .split('\n').map((line) => line.replace(/^ {12}/, '')).join('\n');
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  const imageId = `sha256:${'1'.repeat(64)}`;
+  const imageDigest = `sha256:${'2'.repeat(64)}`;
+  const valid = JSON.stringify({
+    SchemaVersion: 2,
+    ArtifactName: 'giiibates/unifi-os-server:5.1.42-amd64',
+    Metadata: { ImageID: imageId, ImageConfig: { architecture: 'amd64' } },
+    Results: [{ Target: 'debian', Class: 'os-pkgs', Vulnerabilities: [
+      { VulnerabilityID: 'CVE-2024-0001', PkgName: 'libx', Severity: 'HIGH' }
+    ] }]
+  });
+  for (const raw of [null, '{invalid', valid]) {
+    const client = fakeClient();
+    const env = { VERSION: '5.1.42', PROMOTE_LATEST: 'false' };
+    for (const arch of ['AMD64', 'ARM64']) {
+      Object.assign(env, {
+        [`TRIVY_${arch}_STATUS`]: 'ok', [`TRIVY_${arch}_CRITICAL`]: '0', [`TRIVY_${arch}_HIGH`]: '1',
+        [`IMAGE_ID_${arch}`]: imageId, [`IMAGE_DIGEST_${arch}`]: imageDigest
+      });
+    }
+    const localRequire = (name) => {
+      if (name === 'node:fs') {
+        return {
+          existsSync: (file) => raw !== null && file.includes('trivy-findings-amd64/'),
+          readFileSync: () => raw
+        };
+      }
+      const loaded = require(path.join(__dirname, '..', name));
+      return name.endsWith('/release-publish.js') ? { ...loaded, createGithubClient: () => client } : loaded;
+    };
+    await new AsyncFunction('require', 'process', 'context', 'github', 'core', 'fetch', 'console', script)(
+      localRequire, { env }, { sha: 'abc', runId: 123, repo: { owner: 'o', repo: 'r' } },
+      { rest: { git: { getRef: async () => { throw Object.assign(new Error('missing'), { status: 404 }); } } } },
+      { warning: () => {} }, async () => { throw new Error('offline fixture'); },
+      { log: () => {}, warn: () => {} }
+    );
+    const published = client.calls.find((call) => call[0] === 'publish')[2];
+    assert.equal(kinds(client).at(-1), 'publish');
+    assert.deepEqual(client.releases[0].assets.map((asset) => asset.name), raw === valid ? ['trivy-amd64.json'] : []);
+    assert.match(published.body, /\| linux\/arm64 \| Unknown \| Unknown \| Scan unavailable \|/);
+    assert.match(published.body, raw === valid
+      ? /\| linux\/amd64 \| 0 \| 1 \| \[trivy-amd64.json\]/
+      : /\| linux\/amd64 \| Unknown \| Unknown \| Scan unavailable \|/);
+  }
 });
 
 test('releases of other tags are ignored', async () => {
