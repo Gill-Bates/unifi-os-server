@@ -14,15 +14,10 @@ jobs:
     timeout-minutes: 10
 
     steps:
-      # SHA-pinned like every other third-party action in this repo: a movable
-      # tag can be repointed at new code after review. v10 currently resolves to
-      # exactly this commit, so pinning changes no behaviour.
       - uses: actions/stale@1e223db275d687790206a7acac4d1a11bd6fe629 # v10.4.0
         with:
-          # Mark issues as stale after 14 days of inactivity
           days-before-issue-stale: 14
 
-          # Close issues 7 days after being marked as stale
           days-before-issue-close: 7
 
           stale-issue-label: stale

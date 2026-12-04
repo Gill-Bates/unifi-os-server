@@ -154,11 +154,8 @@ jobs:
             exit 1
           fi
 
-          # EXPECTED_VERSION comes from the workflow input via env: to avoid
-          # direct expressions interpolation into the shell script (injection risk).
-          EXPECTED_VERSION="${INPUT_VERSION}"
-          if [[ -n "$EXPECTED_VERSION" && "$VERSION" != "$EXPECTED_VERSION" ]]; then
-            echo "Resolved image version ($VERSION) does not match requested version ($EXPECTED_VERSION)" >&2
+          if [[ -n "$INPUT_VERSION" && "$VERSION" != "$INPUT_VERSION" ]]; then
+            echo "Resolved image version ($VERSION) does not match requested version ($INPUT_VERSION)" >&2
             exit 1
           fi
 
@@ -323,7 +320,6 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "$SUMMARY"
 
-          # Also output table to logs for visibility
           echo "### Trivy Scan Results (${ARCH})" >> "$GITHUB_STEP_SUMMARY"
           if (( CRITICAL > 0 || HIGH > 0 )); then
             echo '```' >> "$GITHUB_STEP_SUMMARY"
@@ -731,12 +727,7 @@ jobs:
             }
 
             async function fetchJson(url, options = {}, contextLabel = 'request') {
-              const fetchOptions = { ...options };
-              if (!fetchOptions.signal && typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
-                fetchOptions.signal = AbortSignal.timeout(externalTimeoutMs);
-              }
-
-              const response = await fetch(url, fetchOptions);
+              const response = await fetch(url, { signal: AbortSignal.timeout(externalTimeoutMs), ...options });
               if (!response.ok) {
                 throw new Error(`${contextLabel} failed with ${response.status} ${response.statusText}`);
               }
@@ -1109,7 +1100,7 @@ jobs:
 
           PRUNED=0
           NEXT="${IMAGES_BASE}?status=inactive&page_size=100"
-          while [[ -n "${NEXT}" && "${NEXT}" != "null" ]]; do
+          while [[ -n "${NEXT}" ]]; do
             PAGE_WITH_STATUS="$(
               curl -sS --connect-timeout 10 --max-time 30 -w '\n%{http_code}' \
                 -H "Authorization: Bearer ${HUB_TOKEN}" "${NEXT}"

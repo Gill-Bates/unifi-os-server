@@ -16,13 +16,11 @@ on:
           - 'true'
 
 env:
-  # Ubiquiti Download API - no browser needed!
   DOWNLOAD_API_URL: "https://download.svc.ui.com/v1/downloads/products/slugs/unifi-os-server"
 
 permissions:
   contents: read # Default read-only; trigger-build escalates actions:write locally.
 
-# Prevent multiple concurrent runs - only one update check at a time
 concurrency:
   group: unifi-os-update-check
   cancel-in-progress: false
