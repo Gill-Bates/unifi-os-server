@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://cdn.prod.website-files.com/622b70d8906c7ab0c03f77f8/69a26cf6852702887e7150f0_63b40a92093c6b2f3767e4e6_tMCv8T-y_400x400.png" alt="UniFi logo" width="160">
+  <img src=".github/static/ubiquiti.png" alt="UniFi logo" width="160">
 </p>
 
 <h2 align="center">UniFi OS Server in Docker Compose</h2>
@@ -9,6 +9,7 @@
   <a href="https://hub.docker.com/r/giiibates/unifi-os-server"><img src="https://img.shields.io/docker/pulls/giiibates/unifi-os-server?logo=docker&logoColor=white" alt="Docker Pulls"></a>
   <a href="https://hub.docker.com/r/giiibates/unifi-os-server"><img src="https://img.shields.io/badge/Platform-linux%2Famd64%20%7C%20linux%2Farm64-lightgrey?logo=linux&logoColor=white" alt="Supported Platforms"></a>
   <a href="https://github.com/Gill-Bates/unifi-os-server/actions/workflows/docker-build.yml"><img src="https://github.com/Gill-Bates/unifi-os-server/actions/workflows/docker-build.yml/badge.svg" alt="Docker Build"></a>
+  <a href="https://github.com/Gill-Bates/unifi-os-server/actions/workflows/check-updates.yml"><img src="https://github.com/Gill-Bates/unifi-os-server/actions/workflows/check-updates.yml/badge.svg" alt="Check Updates"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="License"></a>
 </p>
 <p align="center">
@@ -86,10 +87,9 @@ docker exec -it unifi-os-server diagnostics
 
 `diagnostics --help` lists the options; `NO_COLOR=1` disables colour.
 
-| Symptom | What to check |
-|---|---|
-| Device adoption fails | `UOS_SYSTEM_IP` is set and reachable; `8080/tcp` and `3478/udp` are not blocked by a firewall or NAT |
-| Web interface unreachable | `docker compose ps`; `ss -tulpen \| grep 11443` |
+<p align="center">
+  <img src=".github/static/diagnostics.gif" alt="diagnostics command output">
+</p>
 
 ---
 
