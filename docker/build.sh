@@ -450,7 +450,11 @@ cleanup() {
             for container_name in "${cleanup_containers[@]}"; do
                 [[ -n "$container_name" ]] || continue
                 if container_exists "$container_name"; then
-                    diag "  Preserved: $container_name"
+                    # Stopped, not removed: logs and filesystem stay inspectable, but the
+                    # privileged extractor no longer runs on the host after the build ends.
+                    timeout 30 docker stop -t 10 "$container_name" >/dev/null 2>&1 \
+                        || warn "  Could not stop container within 30s: $container_name"
+                    diag "  Preserved (stopped): $container_name"
                 fi
             done
             exit "$exit_code"

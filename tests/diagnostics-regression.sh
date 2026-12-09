@@ -411,12 +411,12 @@ chk "oversized UUID file: bounded read, invalid-format failure" bash -c "grep -q
 fx_new; printf '%s\n' '2026-01-01T00:00:00+0000 host kernel: something broke' > "$FX/journal/global"; run_diag
 chk "one journal error: warning, exit 1" bash -c "grep -qF '1 error-level entries' '$OUT' && [ $RC -eq 1 ]"
 fx_new; printf '%s\n' '2026-01-01T00:00:00+0000 host smartd[1]: noise' '-- Journal begins' > "$FX/journal/global"; run_diag
-chk "known noise lines are filtered out" has "No error-level journal entries"
+chk "known noise lines are filtered out" has "No unexpected error-level journal entries"
 for n in 'unifi[1]: user: unifi' 'unifi[1]: data: x' 'unifi[1]: tmpfs: x' 'unifi[1]: Warning: Could not mount tmpfs' \
          'unifi[1]: Skipping load-environment' 'unifi[1]: init-uos complete' \
          'pre-start[1]: createuser: error: creation of new role failed: ERROR:  role "unifi-core" already exists'; do
     fx_new; printf '%s\n' "2026-01-01T00:00:00+0000 host $n" > "$FX/journal/global"; run_diag
-    chk "noise pattern is filtered: $n" has "No error-level journal entries"
+    chk "noise pattern is filtered: $n" has "No unexpected error-level journal entries"
 done
 fx_new; printf '%s\n' '2026-01-01T00:00:00+0000 host unifi[1]: real failure' > "$FX/journal/global"; run_diag
 chk "a non-noise unifi line is kept" has "1 error-level entries"

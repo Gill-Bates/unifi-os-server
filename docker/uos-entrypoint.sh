@@ -64,16 +64,17 @@ log_warn()    { printf "  ${C_YELLOW}  ⚠ %s${C_RESET}\n" "$*" >&2; }
 log_error()   { printf "  ${C_RED}  ✖ %s${C_RESET}\n" "$*" >&2; }
 
 # -----------------------------------------------------------------------------
-# DRY helper for directory initialization.
-# chown failures are suppressed (the user may not exist yet on first boot, or
-# the mount may be owned correctly already).  chmod is NOT suppressed: a
-# permission error here indicates a restrictive mount that would break the
-# service anyway, and set -e should surface it rather than continue silently.
+# chown may fail harmlessly (user not created yet, mount already owned); a chmod failure
+# means a restrictive mount that breaks the service, so set -e surfaces it.
 ensure_dir() {
     local dir="$1" owner="${2:-root}" perms="${3:-755}"
     mkdir -p "$dir"
     chown "$owner:$owner" "$dir" 2>/dev/null || true
     chmod "$perms" "$dir"
+}
+
+is_valid_uos_uuid() {
+    printf '%s' "$1" | grep -Eqx '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-5[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}'
 }
 
 validate_uos_uuid() {
@@ -84,7 +85,7 @@ validate_uos_uuid() {
         exit 1
     fi
 
-    if ! printf '%s' "$uuid" | grep -Eq '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-5[0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$'; then
+    if ! is_valid_uos_uuid "$uuid"; then
         log_error "Invalid UOS_UUID: $uuid"
         exit 1
     fi
@@ -156,14 +157,21 @@ if [ ! -f /data/uos_uuid ]; then
         log_success "UOS_UUID: $UOS_UUID (generated)"
     fi
 else
-    log_success "UOS_UUID: $(cat /data/uos_uuid) (existing)"
+    EXISTING_UUID="$(tr -d '[:space:]' < /data/uos_uuid)"
+    # Warn instead of abort: the persisted identity predates stricter validation and
+    # replacing or refusing it would orphan an existing installation.
+    if is_valid_uos_uuid "$EXISTING_UUID"; then
+        log_success "UOS_UUID: $EXISTING_UUID (existing)"
+    else
+        log_warn "UOS_UUID in /data/uos_uuid has an unexpected format; keeping it unchanged"
+    fi
 fi
 
 # Read version from env and write version string.
 # Validate format before writing — UOS_SERVER_VERSION is read by UniFi
 # components that parse /usr/lib/version; a control char or injection attempt
 # should be caught here, consistent with the validation discipline elsewhere.
-if ! printf '%s' "$UOS_SERVER_VERSION" | grep -Eq '^[0-9][0-9.]*$'; then
+if ! printf '%s' "$UOS_SERVER_VERSION" | grep -Eq '^[0-9]+(\.[0-9]+){2,3}$'; then
     log_error "Invalid UOS_SERVER_VERSION: $UOS_SERVER_VERSION"
     exit 1
 fi

@@ -1,11 +1,8 @@
 # Extractor base image: provides the environment needed to run the Ubiquiti installer.
 # The installer is run in a privileged container from this image, not during build.
 #
-# Deliberately tracked by tag, not pinned by digest. This image is a throwaway
-# build tool — it is never published, and nothing in the released image derives
-# from it. Freshness beats byte-reproducibility here: a frozen digest silently
-# ages the base packages, while runtime validation and the smoke tests gate
-# whatever the build actually produces.
+# Tracked by tag, not digest: a never-published build tool whose layers do not reach the
+# released image (only the uosserver image it extracts does), so freshness wins here.
 FROM debian:trixie-slim
 
 ENV DEBIAN_FRONTEND=noninteractive

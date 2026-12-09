@@ -840,7 +840,7 @@ diagnose_recent_errors() {
     count="$(grep -c '[^[:space:]]' <<< "$errors")"
 
     if [ "${count:-0}" -eq 0 ]; then
-        printf '  %s✔%s  No error-level journal entries in the last 15 minutes\n' "$GREEN" "$R"
+        printf '  %s✔%s  No unexpected error-level journal entries in the last 15 minutes\n' "$GREEN" "$R"
         return 0
     fi
 

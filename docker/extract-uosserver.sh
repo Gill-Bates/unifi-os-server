@@ -3,10 +3,8 @@
 # 1. Download and run the Ubiquiti installer.
 # 2. Export the extracted uosserver image to /output/uosserver.tar.
 
-# Redirect all output to the bind-mounted volume immediately.
-# /output is mounted from the host (docker run -v host/path:/output).
-# This log survives even a crash before the first docker-logs write - the
-# kernel flushes the tee subprocess on container exit.
+# Mirror all output into the host-mounted /output early, so the log usually outlives a failed
+# run; lines still buffered in tee can be lost when the container is killed abruptly.
 OUTPUT_DIR="/output"
 mkdir -p "$OUTPUT_DIR" 2>/dev/null || true
 exec > >(tee -a "${OUTPUT_DIR}/extract.log") 2>&1
@@ -120,13 +118,20 @@ validate_installer_url "$UOS_INSTALLER_URL"
 
 if [[ ! -x "$INSTALLER_PATH" ]]; then
     log "Downloading installer from $UOS_INSTALLER_URL"
-    curl --fail --silent --show-error --location \
+    EFFECTIVE_URL="$(curl --fail --silent --show-error --location \
+        --proto '=https' --proto-redir '=https' \
         --connect-timeout 10 \
         --max-time 300 \
         --retry 3 \
         --retry-all-errors \
+        --write-out '%{url_effective}' \
         -o "$INSTALLER_PATH" \
-        "$UOS_INSTALLER_URL"
+        "$UOS_INSTALLER_URL")" || error "Installer download failed"
+    # The file is executed privileged, so a redirect must not leave the host allowlist.
+    if ! (validate_installer_url "$EFFECTIVE_URL"); then
+        rm -f "$INSTALLER_PATH"
+        error "Installer download was redirected outside the allowlist: $EFFECTIVE_URL"
+    fi
     chmod +x "$INSTALLER_PATH"
 fi
 
