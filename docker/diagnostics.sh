@@ -680,10 +680,11 @@ diagnose_volumes() {
     for entry in "${volume_list[@]}"; do
         mnt="${ROOT_PREFIX}${entry%%:*}"; label="${entry#*:}"
 
-        # UniFi OS 6.0.24 no longer ships /var/lib/unifi (Network data moved under /data);
-        # a bind mount recreates it, so only an unmounted absence is a release difference.
+        # The 6.0.24 image ships no /var/lib/unifi, yet the entrypoint writes system.properties
+        # there; absence is a warning, since a missing mount is still worth showing.
         if ! [ -d "$mnt" ] && [ "${entry%%:*}" = "/var/lib/unifi" ]; then
-            row_info "$label" "not used by this UniFi release: ${mnt}"
+            row_warn "$label" "directory absent: ${mnt}; created when UOS_SYSTEM_IP is set"
+            hint_line "Add a volume mount for '${mnt}' in docker-compose.yaml."
             continue
         fi
         if ! [ -d "$mnt" ]; then

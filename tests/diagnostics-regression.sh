@@ -347,7 +347,8 @@ chk "hanging ss: Failures 0" parsed_failures 0
 fx_new; rm -r "${FX:?}/srv"; run_diag
 chk "volume directory missing: FAIL" has "path does not exist"
 fx_new; rm -r "${FX:?}/var/lib/unifi"; sed -i '\#/var/lib/unifi$#d' "$FX/mountpoints"; run_diag
-chk "absent /var/lib/unifi (UniFi OS 6): info row, no failure" bash -c "grep -qF 'not used by this UniFi release' '$OUT' && ! grep -qF 'path does not exist' '$OUT'"
+chk "absent /var/lib/unifi (UniFi OS 6): warning row, no failure" bash -c "grep -qF 'directory absent' '$OUT' && ! grep -qF 'path does not exist' '$OUT'"
+chk "absent /var/lib/unifi (UniFi OS 6): counted as a warning" parsed_failures 0
 fx_new; sed -i '\#/srv$#d' "$FX/mountpoints"; run_diag
 chk "volume not a mountpoint: warning with hint" row_then "not bind-mounted" "Add a volume mount"
 fx_new; echo "$FX/srv 1048576" > "$FX/df.map"; run_diag
