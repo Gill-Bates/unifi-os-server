@@ -1209,11 +1209,12 @@ validate_runtime_image() {
     # network interface configuration, and iptables-related operations.
     # The verified hard startup requirement is the rw /sys/fs/cgroup mount.
     # A real capability-minimization regression test is still future work.
+    # No no-new-privileges, as in docker-compose.yaml: ulp-go and the UniFi Network app
+    # elevate through setuid sudo (e.g. to start mongod), which that flag blocks.
     docker run -d \
         --name "$container_name" \
         --platform "linux/${arch}" \
         --cgroupns=host \
-        --security-opt no-new-privileges:true \
         --cap-add NET_RAW \
         --cap-add NET_ADMIN \
         --tmpfs /run:exec \
