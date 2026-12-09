@@ -293,7 +293,7 @@ analyze_journal() {
         hint_line "Next: docker exec <container> ss -tlnp"
     elif grep -qiE 'connection refused|could not connect to server|ECONNREFUSED' <<< "$log"; then
         hint_line "Seen: connection refused. Possible cause: a database is not running."
-        hint_line "Next: systemctl status 'postgresql@*' mongodb"
+        hint_line "Next: systemctl status 'postgresql@*' unifi-mongodb mongodb"
     elif grep -qiE 'certificate.*error|tls handshake|ssl.*error|x509' <<< "$log"; then
         hint_line "Seen: TLS/certificate error. Next: check the cert files in"
         hint_line "/etc/rabbitmq/ssl/  and  /data/unifi-core/config/http/"
@@ -568,7 +568,7 @@ diagnose_supporting_services() {
         row_warn "PostgreSQL" "version not determinable (${PG_MAJOR}) — checks skipped"
         PG_MAJOR=""
     fi
-    # From UniFi OS 6.0 MongoDB runs as unifi-mongodb and mongodb.service is masked.
+    # Prefer UniFi's own unifi-mongodb unit when present (6.0.24 masks mongodb.service).
     local mongo_unit="mongodb"
     unit_probe unifi-mongodb
     if [ "$UNIT_STATUS" = "found" ]; then mongo_unit="unifi-mongodb"; fi

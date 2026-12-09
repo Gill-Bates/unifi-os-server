@@ -208,6 +208,10 @@ chk "one failure: required unit missing is a FAIL row" has "unit not found — i
 fx_new; rm "$FX/units/nginx" "$FX/var/lib/unifi/system.properties"; set_unit mongodb activating; run_diag
 chk "mixed: counters 1 failure, 2 warnings" parsed 1 2
 chk "mixed: exit 1" rc_is 1
+fx_new; set_unit unifi-mongodb; set_unit mongodb inactive masked; run_diag
+chk "unifi-mongodb present and active: MongoDB healthy, masked mongodb ignored" parsed 0 0
+fx_new; set_unit unifi-mongodb inactive; run_diag
+chk "unifi-mongodb present but inactive: FAIL even when mongodb runs" parsed 1 0
 
 # --- Preflight and optional tools --------------------------------------------
 for tool in runuser timeout tail; do

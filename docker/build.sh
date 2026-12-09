@@ -450,8 +450,8 @@ cleanup() {
             for container_name in "${cleanup_containers[@]}"; do
                 [[ -n "$container_name" ]] || continue
                 if container_exists "$container_name"; then
-                    # Stopped, not removed: logs and filesystem stay inspectable, but the
-                    # privileged extractor no longer runs on the host after the build ends.
+                    # Extractor and validation containers are stopped, not removed: nothing privileged
+                    # keeps running after the build; `docker start` reopens one for docker exec.
                     timeout 30 docker stop -t 10 "$container_name" >/dev/null 2>&1 \
                         || warn "  Could not stop container within 30s: $container_name"
                     diag "  Preserved (stopped): $container_name"
@@ -1176,6 +1176,17 @@ tag_local_aliases() {
 # Defined at top level so it is not re-declared on every polling iteration.
 # The postgresql@* glob resolves to whichever major version is installed
 # (PG 14 → 15/16); the resolved unit name is echoed so the caller can log it.
+# Same rule as diagnostics.sh: when UniFi's own unifi-mongodb unit exists it must run
+# (6.0.24 masks mongodb.service); otherwise the legacy mongodb unit is checked.
+resolve_mongodb_unit() {
+    local container_name="$1" svc="$2"
+    if [[ "$svc" == "mongodb" ]] && timeout 15 docker exec "$container_name" \
+        systemctl cat unifi-mongodb.service >/dev/null 2>&1; then
+        svc="unifi-mongodb"
+    fi
+    printf '%s\n' "$svc"
+}
+
 probe_critical_service() {
     local container_name="$1"
     local svc="$2"
@@ -1190,17 +1201,7 @@ probe_critical_service() {
         return 0
     fi
 
-    # From UniFi OS 6.0 MongoDB runs as unifi-mongodb and mongodb.service is masked.
-    if [[ "$svc" == "mongodb" ]]; then
-        for unit in unifi-mongodb mongodb; do
-            if timeout 15 docker exec "$container_name" systemctl is-active "$unit" >/dev/null 2>&1; then
-                printf '%s\n' "$unit"
-                return 0
-            fi
-        done
-        return 1
-    fi
-
+    svc="$(resolve_mongodb_unit "$container_name" "$svc")"
     timeout 15 docker exec "$container_name" systemctl is-active "$svc" >/dev/null 2>&1 || return 1
     printf '%s\n' "$svc"
 }
@@ -1352,6 +1353,7 @@ validate_runtime_image() {
             # Report the actual unit state: "failed" and "activating" call for very
             # different responses, and the bare "not active" hides which one it is.
             local svc_state
+            svc="$(resolve_mongodb_unit "$container_name" "$svc")"
             svc_state=$(timeout 15 docker exec "$container_name" \
                 systemctl is-active "$svc" 2>/dev/null; true)
             warn "  ✗ $svc is not active (state: ${svc_state:-unknown}, after ${service_timeout}s)"
@@ -1366,7 +1368,9 @@ validate_runtime_image() {
     # Poll each port independently with exponential backoff so a fast start
     # (e.g. warm volume) exits quickly, while a slow start gets enough time.
     log "Check 3/5: Verifying listening ports..."
-    local expected_ports=("443" "8443" "8080" "27017")
+    # MongoDB's port is not pinned: it is internal, its unit is already gated in check 2,
+    # and the port differs between UniFi releases; the listener is logged below instead.
+    local expected_ports=("443" "8443" "8080")
     local ports_ok=true
     local port_timeout=180  # per-port ceiling
 
@@ -1390,6 +1394,11 @@ validate_runtime_image() {
             ports_ok=false
         fi
     done
+
+    local mongo_ports
+    mongo_ports=$(timeout 15 docker exec "$container_name" ss -tlnp 2>/dev/null \
+        | awk '/mongod/ {print $4}' | paste -sd' ' -; true)
+    log "  MongoDB listening on: ${mongo_ports:-none found}"
 
     if [[ "$ports_ok" != "true" ]]; then
         preserve_failure "$container_name" "$arch" "validation" "Expected port check failed"
@@ -1836,7 +1845,7 @@ Environment variables:
     ALLOW_DEGRADED_PUBLISH     Push image even when validation result is degraded (default: false)
     BUILD_ARTIFACTS_DIR        Directory for artifacts (default: a fresh mktemp dir under /tmp/uos-build-*)
     BUILD_DATE                 ISO8601 timestamp for reproducible builds (default: current git commit time, else current time)
-    PRESERVE_FAILURE_CONTAINERS  Keep containers on failure for debugging (default: true)
+    PRESERVE_FAILURE_CONTAINERS  Keep containers on failure for debugging, stopped (default: true)
     EXPORT_FAILURE_FILESYSTEM  Export container filesystem on failure (default: false, can be multi-GB)
     DOWNLOAD_API_URL           Ubiquiti download API endpoint (default: https://download.svc.ui.com/v1/downloads/products/slugs/unifi-os-server)
 
