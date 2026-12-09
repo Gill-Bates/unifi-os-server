@@ -215,7 +215,7 @@ test('workflow publishes only validated optional reports and renders unavailable
     assert.deepEqual(client.releases[0].assets.map((asset) => asset.name), raw === valid ? ['trivy-amd64.json'] : []);
     assert.match(published.body, /\| linux\/arm64 \| Unknown \| Unknown \| Scan unavailable \|/);
     assert.match(published.body, raw === valid
-      ? /\| linux\/amd64 \| 0 \| 1 \| \[trivy-amd64.json\]/
+      ? /\| linux\/amd64 \| ✅ 0 \| ⚠️ 1 \| \[trivy-amd64.json\]/
       : /\| linux\/amd64 \| Unknown \| Unknown \| Scan unavailable \|/);
   }
 });
