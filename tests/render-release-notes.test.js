@@ -27,9 +27,8 @@ test('body has a stable, well-formed structure', () => {
   const body = renderReleaseNotes(baseData());
   const headings = body.split('\n').filter((line) => /^#{1,6} /.test(line));
   assert.deepEqual(headings, [
-    '## Installation', '## Supported Architectures', '## Security Scan Results',
-    '## Official UniFi Release Notes', '### Bugfixes', '### Important Notes',
-    '### Rolling Release Notes', '## References'
+    '## Release Status', '## Security Scan', '## Upstream Changelog',
+    '### Bugfixes', '### Important Notes', '### Rolling Release Notes'
   ]);
   assert.ok(!body.split('\n').some((line) => /^# /.test(line)), 'no top-level heading');
   assert.equal(new Set(headings).size, headings.length);
@@ -42,8 +41,8 @@ test('body has a stable, well-formed structure', () => {
   }
   const tableRows = body.split('\n').filter((line) => line.startsWith('|'));
   const columns = (row) => row.split(/(?<!\\)\|/).length;
-  assert.deepEqual([...new Set(tableRows.slice(0, 4).map(columns))], [4]);
-  assert.deepEqual([...new Set(tableRows.slice(4).map(columns))], [6]);
+  assert.equal(tableRows.length, 4);
+  assert.deepEqual([...new Set(tableRows.map(columns))], [6]);
 });
 
 test('sections follow the fixed order and empty ones are omitted', () => {
@@ -59,7 +58,7 @@ test('unretrievable official notes get a fallback with the source link in the se
   const url = 'https://community.ui.com/releases/r/uosserver/5.1.42';
   for (const notes of [undefined, { url, release: null }]) {
     const body = renderReleaseNotes({ ...baseData(), notes });
-    const section = body.split('## Official UniFi Release Notes\n\n')[1].split('\n## References')[0];
+    const section = body.split('## Upstream Changelog\n\n')[1].split('\n---\n')[0];
     assert.equal(section, `The official release notes could not be retrieved automatically. See the [official UniFi OS Server 5.1.42 release notes](${url}).\n`);
   }
 });
@@ -69,7 +68,7 @@ test('retrieved but empty official notes get a distinguishable fallback', () => 
   const data = baseData();
   data.notes = { url, release: { content: text('<p><br></p>'), bugfixes: [] } };
   const body = renderReleaseNotes(data);
-  const section = body.split('## Official UniFi Release Notes\n\n')[1].split('\n## References')[0];
+  const section = body.split('## Upstream Changelog\n\n')[1].split('\n---\n')[0];
   assert.equal(section, `The official release notes contain no entries. See the [official UniFi OS Server 5.1.42 release notes](${url}).\n`);
   assert.doesNotMatch(body, /^### /m);
 });
@@ -83,7 +82,7 @@ test('an unsafe notes URL is replaced by the default source link', () => {
 test('zero findings are reported as 0 only for a valid scan', () => {
   const data = baseData();
   data.trivy.amd64 = { status: 'ok', critical: '0', high: '0' };
-  assert.match(renderReleaseNotes(data), /\| linux\/amd64 \| 0 \| 0 \| \[trivy-findings-amd64\]/);
+  assert.match(renderReleaseNotes(data), /\| linux\/amd64 \| ✅ 0 \| ✅ 0 \| \[trivy-findings-amd64\]/);
 });
 
 test('an invalid or missing scan is Unknown and never 0', () => {
@@ -94,7 +93,7 @@ test('an invalid or missing scan is Unknown and never 0', () => {
   assert.match(body, /\| linux\/amd64 \| Unknown \| Unknown \| Scan unavailable \|/);
   assert.match(body, /\| linux\/arm64 \| Unknown \| Unknown \| Scan unavailable \|/);
   for (const trivy of [undefined, { amd64: { status: 'ok', critical: 'x', high: '-1' } }]) {
-    assert.doesNotMatch(renderReleaseNotes({ ...baseData(), trivy }), /\| 0 \|/);
+    assert.doesNotMatch(renderReleaseNotes({ ...baseData(), trivy }), /\| (?:✅ )?0 \|/);
   }
 });
 
@@ -102,16 +101,17 @@ test('architectures with different results are rendered independently', () => {
   const data = baseData();
   data.trivy.arm64 = { status: 'ok', critical: '1', high: '2' };
   const body = renderReleaseNotes(data);
-  assert.match(body, /\| linux\/amd64 \| 7 \| 20 \|/);
-  assert.match(body, /\| linux\/arm64 \| 1 \| 2 \|/);
+  assert.match(body, /\| linux\/amd64 \| ❌ 7 \| ⚠️ 20 \|/);
+  assert.match(body, /\| linux\/arm64 \| ❌ 1 \| ⚠️ 2 \|/);
 });
 
-test('latest is advertised only when it was promoted', () => {
+test('latest is listed only when it was promoted', () => {
   for (const [promoteLatest, expected] of [[true, true], [false, false], ['true', false], [undefined, false]]) {
     const body = renderReleaseNotes({ ...baseData(), promoteLatest });
-    assert.equal(body.includes(':latest'), expected, String(promoteLatest));
-    assert.match(body, /docker pull giiibates\/unifi-os-server:5\.1\.42\n/);
+    assert.equal(body.includes('`latest`'), expected, String(promoteLatest));
+    assert.match(body, /- ✅ \*\*Docker Hub:\*\* `5\.1\.42`/);
   }
+  assert.doesNotMatch(renderReleaseNotes(baseData()), /docker pull/);
 });
 
 test('invalid version, image name or run URL is rejected', () => {
@@ -243,9 +243,9 @@ test('scan rows link a durable release asset only for a valid GitHub HTTPS repor
   const row = (reportUrl, arch = 'amd64') => {
     const data = baseData();
     data.trivy[arch] = { status: 'ok', critical: '0', high: '0', reportUrl };
-    return renderReleaseNotes(data).split('\n').find((line) => line.startsWith(`| linux/${arch} | 0 `));
+    return renderReleaseNotes(data).split('\n').find((line) => line.startsWith(`| linux/${arch} | ✅ 0 `));
   };
-  assert.equal(row(asset), `| linux/amd64 | 0 | 0 | [trivy-amd64.json](${asset}) |`);
+  assert.equal(row(asset), `| linux/amd64 | ✅ 0 | ✅ 0 | [trivy-amd64.json](${asset}) |`);
   assert.match(row(undefined), /\[trivy-findings-amd64\]\(.*#artifacts\) \(expires after 90 days\)/);
   for (const bad of ['http://github.com/o/r/a.json', 'https://evil.example/a.json', 'https://github.com.evil.example/a', 42]) {
     assert.match(row(bad), /\[trivy-findings-amd64\].*expires after 90 days/, String(bad));
@@ -280,7 +280,7 @@ test('notes with special characters cannot break the surrounding body', () => {
   const data = baseData();
   data.notes.release = { bugfixes: text('<p>Fix | pipe `tick` <b>**x**</b> [a](b)</p>'), content: [{ __typename: 'Other', content: '<p>x</p>' }, null] };
   const body = renderReleaseNotes(data);
-  assert.match(body, /### Bugfixes\n\nFix \\\| pipe \\`tick\\` \*\*\\\*\\\*x\\\*\\\*\*\* \\\[a\\\]\(b\)\n\n## References/);
+  assert.match(body, /### Bugfixes\n\nFix \\\| pipe \\`tick\\` \*\*\\\*\\\*x\\\*\\\*\*\* \\\[a\\\]\(b\)\n\n---\n/);
   assert.doesNotMatch(body, /### Overview/);
 });
 
@@ -323,5 +323,5 @@ test('the official source link accepts only HTTPS on Ubiquiti hosts', () => {
 test('several TextContent blocks become separate paragraphs', () => {
   const data = baseData();
   data.notes.release = { bugfixes: [...text('<p>first</p>'), ...text('<p>second</p>')] };
-  assert.match(renderReleaseNotes(data), /### Bugfixes\n\nfirst\n\nsecond\n\n## References/);
+  assert.match(renderReleaseNotes(data), /### Bugfixes\n\nfirst\n\nsecond\n\n---\n/);
 });

@@ -2,7 +2,6 @@
 // Pure renderer for the GitHub Release body: no API calls, no secrets, no I/O.
 
 const IMAGE_REPO_URL = 'https://github.com/Gill-Bates/unifi-os-server';
-const DOWNLOADS_URL = 'https://ui.com/download/software/unifi-os-server';
 const VERSION_PATTERN = /^[0-9A-Za-z][0-9A-Za-z._-]*$/;
 const ARCHES = [['amd64', 'linux/amd64'], ['arm64', 'linux/arm64']];
 
@@ -283,10 +282,13 @@ function fallbackLine(release, url, version) {
     : `The official release notes could not be retrieved automatically. See the ${link}.`;
 }
 
-function renderCount(result, key) {
+function renderCount(result, key, symbol) {
   const value = result && result.status === 'ok' ? result[key] : null;
   const count = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
-  return Number.isSafeInteger(count) && count >= 0 ? String(count) : 'Unknown';
+  if (!Number.isSafeInteger(count) || count < 0) {
+    return 'Unknown';
+  }
+  return `${count === 0 ? '✅' : symbol} ${count}`;
 }
 
 function renderScanRows(trivy, runUrl) {
@@ -294,8 +296,8 @@ function renderScanRows(trivy, runUrl) {
   let assetLinked = false;
   const rows = ARCHES.map(([arch, platform]) => {
     const result = trivy && trivy[arch];
-    const critical = renderCount(result, 'critical');
-    const high = renderCount(result, 'high');
+    const critical = renderCount(result, 'critical', '❌');
+    const high = renderCount(result, 'high', '⚠️');
     const asset = result && typeof result.reportUrl === 'string' && result.reportUrl.startsWith('https://github.com/')
       ? safeUrl(result.reportUrl)
       : null;
@@ -316,7 +318,7 @@ function renderScanRows(trivy, runUrl) {
  * Builds the complete release body.
  * @param {object} data
  * @param {string} data.version Upstream version, also the image tag.
- * @param {string} data.imageName Docker Hub repository, e.g. `owner/name`.
+ * @param {string} data.imageName Docker Hub repository, e.g. `owner/name`; validated only.
  * @param {string} data.runUrl https URL of the build run.
  * @param {boolean} data.promoteLatest True only when `latest` was actually promoted.
  * @param {object} [data.trivy] Per architecture `{status: 'ok'|'invalid', critical, high}`.
@@ -338,31 +340,17 @@ function renderReleaseNotes(data) {
   const notesUrl = officialUrl(notes.url) || defaultNotesUrl(version);
   const sections = NOTE_SECTIONS.flatMap(([title, key]) => renderSection(title, notes.release && notes.release[key]));
   const scan = renderScanRows(data.trivy, runUrl);
-  const pull = (tag) => `docker pull ${imageName}:${tag}`;
+  const tags = [`\`${version}\``, ...(data.promoteLatest === true ? ['`latest`'] : [])];
 
   return [
-    'Community-maintained Docker image of UniFi OS Server, built from the official Ubiquiti installer. ' +
-      'Supports linux/amd64 and linux/arm64. UniFi OS Server is a Ubiquiti product; this package is not affiliated with or supported by Ubiquiti.',
+    'Community-maintained Docker image of UniFi OS Server, built from the official Ubiquiti installer.',
     '',
-    '## Installation',
+    '## Release Status',
     '',
-    '```bash',
-    pull(version),
-    '```',
+    `- ✅ **Published:** ${ARCHES.map(([, platform]) => `\`${platform}\``).join(' · ')}`,
+    `- ✅ **Docker Hub:** ${tags.join(' · ')}`,
     '',
-    `Use the version tag for reproducible deployments. A Docker Compose setup is described in the [README](${IMAGE_REPO_URL}#readme).`,
-    ...(data.promoteLatest === true ? ['', `This release is also published as \`latest\`: \`${pull('latest')}\``] : []),
-    '',
-    '## Supported Architectures',
-    '',
-    '| Platform | Status |',
-    '|----------|--------|',
-    ...ARCHES.map(([, platform]) => `| ${platform} | Available |`),
-    '',
-    'Architecture-specific tags (`-amd64`, `-arm64`) are removed from Docker Hub after the multi-arch manifest is published. ' +
-      'The cleanup can fail, so they may remain.',
-    '',
-    '## Security Scan Results',
+    '## Security Scan',
     '',
     '| Architecture | Critical | High | Report |',
     '|--------------|----------|------|--------|',
@@ -374,14 +362,14 @@ function renderReleaseNotes(data) {
         : scan.assetLinked ? 'The reports are attached to this release as assets. ' : '') +
       '`Unknown` means the scan result was unusable, not that nothing was found.',
     '',
-    '## Official UniFi Release Notes',
+    '## Upstream Changelog',
     '',
     ...(sections.length ? sections : [fallbackLine(notes.release, notesUrl, version), '']),
-    '## References',
+    '---',
     '',
-    `- [Official UniFi OS Server ${version} release notes](${notesUrl})`,
-    `- [Ubiquiti Downloads](${DOWNLOADS_URL})`,
-    `- [GitHub Actions build run](${runUrl})`,
+    `[Documentation](${IMAGE_REPO_URL}#readme) · [Official Release Notes](${notesUrl}) · [Build Run](${runUrl})`,
+    '',
+    '*Unofficial community project. Not affiliated with or supported by Ubiquiti.*',
     ''
   ].join('\n');
 }
