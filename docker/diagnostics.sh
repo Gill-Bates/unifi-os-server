@@ -568,8 +568,12 @@ diagnose_supporting_services() {
         row_warn "PostgreSQL" "version not determinable (${PG_MAJOR}) — checks skipped"
         PG_MAJOR=""
     fi
+    # From UniFi OS 6.0 MongoDB runs as unifi-mongodb and mongodb.service is masked.
+    local mongo_unit="mongodb"
+    unit_probe unifi-mongodb
+    if [ "$UNIT_STATUS" = "found" ]; then mongo_unit="unifi-mongodb"; fi
     services+=(
-        "mongodb:MongoDB:required"
+        "${mongo_unit}:MongoDB:required"
         "rabbitmq-server:RabbitMQ:required"
         "nginx:nginx:required"
     )

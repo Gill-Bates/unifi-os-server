@@ -352,7 +352,7 @@ preserve_failure() {
             systemctl list-units --state=failed --no-pager --no-legend \
             > "${prefix}-systemd-failed.txt" 2>&1 || true
         timeout 20 docker exec "$container_name" \
-            systemctl status --no-pager --full --lines=50 unifi-core unifi nginx mongodb \
+            systemctl status --no-pager --full --lines=50 unifi-core unifi nginx mongodb unifi-mongodb \
             > "${prefix}-systemd-status.txt" 2>&1 || true
         timeout 30 docker exec "$container_name" \
             journalctl --no-pager --lines=500 --priority=warning --output=short-iso \
@@ -1188,6 +1188,17 @@ probe_critical_service() {
         [[ -n "$unit" ]] || return 1
         printf '%s\n' "$unit"
         return 0
+    fi
+
+    # From UniFi OS 6.0 MongoDB runs as unifi-mongodb and mongodb.service is masked.
+    if [[ "$svc" == "mongodb" ]]; then
+        for unit in unifi-mongodb mongodb; do
+            if timeout 15 docker exec "$container_name" systemctl is-active "$unit" >/dev/null 2>&1; then
+                printf '%s\n' "$unit"
+                return 0
+            fi
+        done
+        return 1
     fi
 
     timeout 15 docker exec "$container_name" systemctl is-active "$svc" >/dev/null 2>&1 || return 1
