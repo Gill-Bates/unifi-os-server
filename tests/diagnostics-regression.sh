@@ -304,10 +304,12 @@ fx_new; rm "$FX/var/lib/postgresql/16/main/PG_VERSION"; run_diag
 chk "uninitialised cluster: FAIL row with hint" row_then "not initialized" "Preseed step may have failed"
 fx_new; set_unit postgresql@16-main inactive enabled; run_diag
 chk "PostgreSQL not running: database checks skipped with warning" has "PostgreSQL not running — skipped"
-fx_new; sed -i '/^uid$/d' "$FX/pg/databases"; run_diag
+fx_new; set_unit uid-agent; sed -i '/^uid$/d' "$FX/pg/databases"; run_diag
 chk "hint for a missing database is attached to the MISSING row" row_then "MISSING" "Missing databases cause service failures"
 chk "database absent after a successful query: MISSING failure row and hint" bash -c "grep -qF 'MISSING' '$OUT' && grep -qF 'Missing databases cause service failures' '$OUT'"
 chk "database absent: exactly one failure" parsed 1 0
+fx_new; sed -i '/^uid$/d' "$FX/pg/databases"; run_diag
+chk "uid-agent not installed (UniFi OS 6): uid database not required" bash -c "! grep -qF 'MISSING' '$OUT'"
 fx_new; touch "$FX/pg/fail"; run_diag
 chk "psql error is not reported as MISSING databases" lacks "MISSING"
 chk "psql error: NOT CHECKABLE warning with reason, no failure" bash -c "grep -qF 'NOT CHECKABLE — psql query failed (exit status 2)' '$OUT'" 
@@ -344,6 +346,8 @@ chk "hanging ss: Failures 0" parsed_failures 0
 # --- Volumes -----------------------------------------------------------------------
 fx_new; rm -r "${FX:?}/srv"; run_diag
 chk "volume directory missing: FAIL" has "path does not exist"
+fx_new; rm -r "${FX:?}/var/lib/unifi"; sed -i '\#/var/lib/unifi$#d' "$FX/mountpoints"; run_diag
+chk "absent /var/lib/unifi (UniFi OS 6): info row, no failure" bash -c "grep -qF 'not used by this UniFi release' '$OUT' && ! grep -qF 'path does not exist' '$OUT'"
 fx_new; sed -i '\#/srv$#d' "$FX/mountpoints"; run_diag
 chk "volume not a mountpoint: warning with hint" row_then "not bind-mounted" "Add a volume mount"
 fx_new; echo "$FX/srv 1048576" > "$FX/df.map"; run_diag

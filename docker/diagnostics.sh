@@ -606,9 +606,13 @@ diagnose_postgresql() {
         else
             pg_dbs="$Q_OUT"
             # Not a mirror of db_configs in uos-entrypoint.sh: services create their own
-            # databases, and unifi-credential-server is not shipped.
-            for db in "ulp-go" "ulp-go-syslog" "uid" \
-                      "ucs-agent" "unifi-directory" "unifi-identity-update"; do
+            # databases, and unifi-credential-server is not shipped. uid belongs to
+            # uid-agent, which UniFi OS 6.0.24 no longer ships.
+            local -a required_dbs=("ulp-go" "ulp-go-syslog")
+            unit_probe uid-agent
+            if [ "$UNIT_STATUS" != "missing" ]; then required_dbs+=("uid"); fi
+            required_dbs+=("ucs-agent" "unifi-directory" "unifi-identity-update")
+            for db in "${required_dbs[@]}"; do
                 if grep -qxF -- "$db" <<< "$pg_dbs"; then
                     row_ok  "$db" "present"
                 else
@@ -676,6 +680,12 @@ diagnose_volumes() {
     for entry in "${volume_list[@]}"; do
         mnt="${ROOT_PREFIX}${entry%%:*}"; label="${entry#*:}"
 
+        # UniFi OS 6.0.24 no longer ships /var/lib/unifi (Network data moved under /data);
+        # a bind mount recreates it, so only an unmounted absence is a release difference.
+        if ! [ -d "$mnt" ] && [ "${entry%%:*}" = "/var/lib/unifi" ]; then
+            row_info "$label" "not used by this UniFi release: ${mnt}"
+            continue
+        fi
         if ! [ -d "$mnt" ]; then
             row_fail "$label" "path does not exist: ${mnt}"
             hint_line "Create the directory and add a bind-mount in docker-compose.yaml."
