@@ -2,8 +2,8 @@
   <img src=".github/static/ubiquiti.png" alt="UniFi logo" width="160">
 </p>
 
-<h2 align="center">UniFi OS Server in Docker Compose</h2>
-
+<h2 align="center">UniFi OS Server in Docker</h2>
+<p align="center"><i>Run Ubiquiti's official UniFi OS Server as a single Docker container on any Linux host with Docker; Synology hosts get optional runtime patches.</i></p>
 <p align="center">
   <a href="https://github.com/Gill-Bates/unifi-os-server/releases"><img src="https://img.shields.io/github/v/release/Gill-Bates/unifi-os-server?logo=github&logoColor=white" alt="GitHub Release"></a>
   <a href="https://hub.docker.com/r/giiibates/unifi-os-server"><img src="https://img.shields.io/docker/pulls/giiibates/unifi-os-server?logo=docker&logoColor=white" alt="Docker Pulls"></a>
@@ -17,8 +17,6 @@
   <a href="https://hub.docker.com/r/giiibates/unifi-os-server"><img src="https://img.shields.io/badge/Docker%20Hub-34495E?style=for-the-badge&logo=docker&logoColor=white" alt="Docker Hub"></a>
   <a href="https://github.com/Gill-Bates/unifi-os-server/releases"><img src="https://img.shields.io/badge/Releases-34495E?style=for-the-badge&logo=github&logoColor=white" alt="Releases"></a>
 </p>
-
-Run Ubiquiti's official UniFi OS Server as a single Docker container on any Linux host with Docker; Synology hosts get optional runtime patches. Your data stays in bind mounts, new upstream releases are built and checked automatically, and one command tells you whether the server is healthy.
 
 > [!WARNING]
 > **UniFi OS 5.x data does not carry over to 6.x.** The container refuses to start on a 5.x database layout. Upgrade by backup and restore into fresh volumes; see [Upgrading from 5.x to 6.x](#upgrading-from-5x-to-6x).
