@@ -2,9 +2,6 @@
   <img src=".github/static/ubiquiti.png" alt="UniFi logo" width="160">
 </p>
 
-> [!WARNING]
-> **UniFi OS 5.x data does not carry over to 6.x.** The container refuses to start on a 5.x database layout. Upgrade by backup and restore into fresh volumes; see [Upgrading from 5.x to 6.x](#upgrading-from-5x-to-6x).
-
 <h2 align="center">UniFi OS Server in Docker Compose</h2>
 
 <p align="center">
@@ -21,31 +18,24 @@
   <a href="https://github.com/Gill-Bates/unifi-os-server/releases"><img src="https://img.shields.io/badge/Releases-34495E?style=for-the-badge&logo=github&logoColor=white" alt="Releases"></a>
 </p>
 
----
+Run Ubiquiti's official UniFi OS Server as a single Docker container on any Linux host with Docker; Synology hosts get optional runtime patches. Your data stays in bind mounts, new upstream releases are built and checked automatically, and one command tells you whether the server is healthy.
 
-## ✨ Features
+> [!WARNING]
+> **UniFi OS 5.x data does not carry over to 6.x.** The container refuses to start on a 5.x database layout. Upgrade by backup and restore into fresh volumes; see [Upgrading from 5.x to 6.x](#upgrading-from-5x-to-6x).
 
-| Category | Highlights |
+| | |
 |---|---|
-| **Official software** | The internal `uosserver` image is extracted from the official Ubiquiti installer and wrapped in a systemd runtime image |
-| **Multi-architecture** | `amd64` and `arm64` under one manifest, tagged `latest` and `<version>` |
-| **Persistent data** | All UniFi state lives in bind mounts under `./data` and survives container recreation |
-| **Automatic builds** | A daily workflow checks for new UniFi OS Server releases and builds the matching image |
-| **Diagnostics** | Built-in `diagnostics` command checks services, databases, ports, disk space, mounts, and journal errors |
-| **Security scanning** | Every release lists the Trivy CRITICAL and HIGH counts per architecture |
-| **Synology** | Optional runtime patches with `HARDWARE_PLATFORM=synology` |
+| **Official software** | The `uosserver` image is extracted from Ubiquiti's installer and run under systemd |
+| **Multi-architecture** | `linux/amd64` and `linux/arm64` under one manifest |
+| **Persistent** | All state lives in bind mounts under `./data` and survives container recreation |
+| **Built and checked in CI** | A daily workflow looks for new releases; an image is published only after a release gate (healthcheck, diagnostics, restart, recreate) passed on both architectures |
+| **Diagnostics** | `diagnostics` checks services, databases, ports, disk space, mounts and journal errors |
 
 ---
 
 ## 🚀 Quick Start
 
-| Requirement | Value |
-|---|---|
-| Host | Linux with cgroup v2 |
-| Container runtime | Docker Engine with the Docker Compose plugin (`docker compose version`) |
-| Memory | At least 2 GB for the container; 3 GB or more recommended |
-| Storage | At least 10 GB free at installation |
-| Network | Free host ports for the mappings in [Ports](#ports) |
+Needs a Linux host with cgroup v2 and Docker Engine with the Compose plugin.
 
 ```sh
 git clone https://github.com/Gill-Bates/unifi-os-server.git
@@ -56,89 +46,21 @@ printf 'UOS_SYSTEM_IP=%s\n' 'REPLACE_WITH_YOUR_HOST_IP' > .env
 docker compose up -d
 ```
 
-Open `https://<server-ip>:11443` and accept the self-signed certificate. `docker compose logs -f` follows the startup.
+Open `https://<server-ip>:11443` and accept the self-signed certificate. The first start can take several minutes; `docker compose logs -f` follows it.
 
 `UOS_SYSTEM_IP` is recommended for reliable device adoption; the container also starts without it.
 
 ---
 
-## Updating
-
-```sh
-docker compose pull
-docker compose up -d
-```
-
-`docker compose down` stops the container without deleting data.
-
-Keep every volume from `docker-compose.yaml` mounted. UniFi OS 6.0.24 keeps its active data inside the `/data` volume (`./data/data` on the host). Without that mount the data is lost when the container is recreated.
-
-| Data | Path in the container |
-|---|---|
-| PostgreSQL clusters `14/apps` and `14/main` | `/data/postgresql/14/<cluster>/data` |
-| MongoDB | `/data/unifi/data/db` |
-
-`./data/var-lib-postgresql` (`/var/lib/postgresql`) and `./data/var-lib-mongodb` (`/var/lib/mongodb`) hold no 6.x data. Keep these mounts so the startup guard can detect 5.x databases.
-
-The entrypoint creates, drops, renames or modifies no PostgreSQL cluster, database, role or data directory.
-
-| Installation | Startup behavior |
-|---|---|
-| Fresh installation with empty volumes | Starts normally |
-| Existing 6.x installation using the paths above | Starts normally |
-| MongoDB or PostgreSQL databases in `/var/lib/mongodb` or `/var/lib/postgresql` | Stops before initialization with exit code `69` and instructions in `docker compose logs` |
-
-The guard only reads the mounted data; it neither migrates databases nor offers a bypass. Old databases block startup even when a 6.x database exists, because that database may come from a failed upgrade. Two paths resolving to the same database directory count as one.
-
-### Upgrading from 5.x to 6.x
-
-1. On the last working 5.x instance, download a Network backup (`.unf`) from **Settings > Control Plane > Backups**, store it outside `data/`, and record the exact 5.x image tag. If 6.x already stopped at the guard, export the backup with that 5.x image and your preserved 5.x volumes; never point 5.x at databases created by 6.x.
-2. Run `docker compose down`, then copy the whole host `data/` directory offline with ownership and permissions preserved.
-3. Move `data/` aside, for example to `data-v5-backup/`, and create the empty directories from [Quick Start](#-quick-start), including the two database mounts. Do not copy raw database files into the new paths.
-4. Run `docker compose pull` and `docker compose up -d`, complete UniFi OS setup, and restore the `.unf` file under **Settings > Control Plane > Backups**. The Network application must be at least as new as the one that created the backup.
-5. Keep the server address or update the device inform settings, verify sites and devices, and keep the 5.x instance stopped.
-
-A `.unf` file restores Network settings and device configurations only, not OS accounts, OS settings or other applications. See Ubiquiti's [backup and migration guide](https://help.ui.com/hc/en-us/articles/360008976393-Backups-and-Migration-in-UniFi). To roll back, restore the preserved volumes with the previous 5.x image tag; never reuse 6.x volumes with 5.x.
-
-#### Alternative: move the database directories (unsupported, no warranty)
-
-Instead of backup and restore, you can move the old database directories into the 6.x layout. This is unsupported and unverified: the guard does not check whether 6.x accepts the 5.x files. Stop the container, back up `data/`, and move (do not copy) each directory. The target must be absent or empty.
-
-| Data | Old container path | New container path |
-|---|---|---|
-| MongoDB | `/var/lib/mongodb` | `/data/unifi/data/db` |
-| PostgreSQL cluster `<major>/<name>` | `/var/lib/postgresql/<major>/<name>` | `/data/postgresql/<major>/<name>/data` |
-
-Apply the paths to the host directories that your `docker-compose.yaml` maps to these container paths. 6.x runs PostgreSQL 14. File owners and settings that 5.x kept outside these databases are not carried over. The refusal message in `docker compose logs` lists the paths that apply to your data.
-
----
-
-## Troubleshooting
-
-```sh
-docker compose logs -f
-docker exec -it unifi-os-server diagnostics
-docker exec unifi-os-server healthcheck
-```
-
-`healthcheck` exits `0` when the server is ready (systemd `running`, UniFi Network application ready, TCP 8080 and 443 listening), `1` when it is not, and `2` when that cannot be determined. `diagnostics` exits `0` when all checks passed and `1` on warnings or failures. Both tools list all exit codes with `--help`; `NO_COLOR=1` disables colour in `diagnostics`.
-
-<p align="center">
-  <img src=".github/static/diagnostics.gif" alt="diagnostics command output">
-</p>
-
-
----
-
 ## Configuration
 
-The Compose file passes these variables from your shell or `./.env` into the container. `docker/build.env` only configures image builds with `docker/build.sh`.
+The Compose file passes these variables from your shell or `./.env` into the container. `docker/build.env` only configures image builds.
 
 | Variable | Default | Usage | Description |
 |---|:---:|:---:|---|
-| `UOS_SYSTEM_IP` | — | Recommended | Hostname or IP that UniFi devices use to reach this server, for example `unifi.example.com` |
+| `UOS_SYSTEM_IP` | none | Recommended | Hostname or IP that UniFi devices use to reach this server, for example `unifi.example.com` |
 | `UOS_SHOW_JOURNAL` | `false` | Optional | `true` forwards the full systemd journal to `docker logs` |
-| `HARDWARE_PLATFORM` | — | Optional | `synology` enables Synology patches. Use `synology-legacy` on older DSM systems where RabbitMQ fails to report readiness |
+| `HARDWARE_PLATFORM` | none | Optional | `synology` applies Synology patches (also applied automatically when the host reports Synology hardware). `synology-legacy` adds the RabbitMQ readiness workaround for older DSM systems where RabbitMQ fails to report readiness. Any other value logs a warning and is ignored |
 
 <details>
 <summary><strong>Fixed instance identifier (<code>UOS_UUID</code>)</strong></summary>
@@ -157,41 +79,105 @@ The value must match `xxxxxxxx-xxxx-5xxx-[89ab]xxx-xxxxxxxxxxxx`; an invalid val
 
 </details>
 
----
-
-## Ports
+### Ports
 
 | Port | Protocol | Required | Purpose |
 |---:|:---:|:---:|---|
-| `11443` | TCP | ✔ | UniFi OS web interface |
-| `8080` | TCP | ✔ | Device communication |
-| `3478` | UDP | ✔ | STUN and adoption |
-| `10003` | UDP | ✔ | Device discovery |
-| `8443` | TCP | | UniFi Network application |
+| `11443` | TCP | yes | UniFi OS web interface (container port 443) |
+| `8080` | TCP | yes | Device communication |
+| `3478` | UDP | yes | STUN and adoption |
+| `10003` | UDP | yes | Device discovery |
+| `8443` | TCP | no | UniFi Network application |
 
 `docker-compose.yaml` maps further optional ports, each commented with its purpose. Remove the mappings you do not use.
 
----
+### Image tags
 
-## Runtime Settings
+Image: [`giiibates/unifi-os-server`](https://hub.docker.com/r/giiibates/unifi-os-server)
 
-`docker-compose.yaml` already contains these settings. Do not remove them unless you know which UniFi OS component no longer needs them.
+| Tag | Moves | Use it for |
+|---|---|---|
+| `latest` | With each promoted release | Following upstream (the Compose default). A major upgrade is withheld from `latest` until the maintainer promotes it |
+| `<version>` | Never | Pinning an exact UniFi OS Server version |
 
-| Setting | Value | Why it is needed |
+### Compose settings you should keep
+
+`docker-compose.yaml` already contains these. Do not remove them unless you know which UniFi OS component no longer needs them.
+
+| Setting | Value | Why |
 |---|---|---|
 | `cgroup` | `host` | systemd requires the host cgroup hierarchy |
 | `cap_add` | `NET_RAW`, `NET_ADMIN` | Network configuration and device adoption |
-| `tmpfs` | `/run`, `/run/lock`, `/tmp`, `/var/opt/unifi/tmp` | systemd and UniFi services need writable in-memory paths at startup |
-| `volumes` | `/sys/fs/cgroup:/sys/fs/cgroup:rw` | cgroup mount for systemd inside the container |
+| `tmpfs` | `/run`, `/run/lock`, `/tmp`, `/var/opt/unifi/tmp` | Writable in-memory paths for systemd and UniFi services |
+| `volumes` | `/sys/fs/cgroup:/sys/fs/cgroup:rw` | cgroup mount for systemd |
 | `volumes` | `./data/...` | Persistent storage |
-| `stop_signal` | `SIGRTMIN+3` | Lets systemd shut down cleanly instead of being killed |
+| `stop_signal` / `stop_grace_period` | `SIGRTMIN+3` / `2m` | Clean systemd shutdown; the default 10 s would kill MongoDB and PostgreSQL mid-shutdown |
 
 ---
 
-## Security Notice
+## Updating
+
+```sh
+docker compose pull
+docker compose up -d
+```
+
+`docker compose down` stops the container without deleting data. Keep every volume from `docker-compose.yaml` mounted: UniFi OS 6.x keeps its active data in the `/data` volume (`./data/data` on the host).
+
+| Data | Path in the container |
+|---|---|
+| PostgreSQL clusters `14/apps` and `14/main` | `/data/postgresql/14/<cluster>/data` |
+| MongoDB | `/data/unifi/data/db` |
+
+`./data/var-lib-postgresql` and `./data/var-lib-mongodb` hold no 6.x data. Keep these mounts so the startup guard can detect 5.x databases.
+
+| Installation | Startup behavior |
+|---|---|
+| Fresh installation with empty volumes | Starts normally |
+| Existing 6.x installation using the paths above | Starts normally |
+| MongoDB or PostgreSQL databases in `/var/lib/mongodb` or `/var/lib/postgresql` | Stops before initialization with exit code `69` and instructions in `docker compose logs` |
+
+The guard only reads the mounted data; it neither migrates databases nor offers a bypass. Old databases block startup even when a 6.x database exists, because that database may come from a failed upgrade.
+
+### Upgrading from 5.x to 6.x
+
+1. On the last working 5.x instance, download a Network backup (`.unf`) from **Settings > Control Plane > Backups**, store it outside `data/`, and record the exact 5.x image tag. If 6.x already stopped at the guard, export the backup with that 5.x image and your preserved 5.x volumes; never point 5.x at databases created by 6.x.
+2. Run `docker compose down`, then copy the whole host `data/` directory offline with ownership and permissions preserved.
+3. Move `data/` aside, for example to `data-v5-backup/`, and create the empty directories from [Quick Start](#-quick-start), including the two database mounts. Do not copy raw database files into the new paths.
+4. Run `docker compose pull` and `docker compose up -d`, complete UniFi OS setup, and restore the `.unf` file under **Settings > Control Plane > Backups**. The Network application must be at least as new as the one that created the backup.
+5. Keep the server address or update the device inform settings, verify sites and devices, and keep the 5.x instance stopped.
+
+A `.unf` file restores Network settings and device configurations only, not OS accounts, OS settings or other applications. See Ubiquiti's [backup and migration guide](https://help.ui.com/hc/en-us/articles/360008976393-Backups-and-Migration-in-UniFi). To roll back, restore the preserved volumes with the previous 5.x image tag; never reuse 6.x volumes with 5.x.
+
+#### Alternative: move the database directories (unsupported, no warranty)
+
+Instead of backup and restore, you can move the old database directories into the 6.x layout. This is unverified: the guard does not check whether 6.x accepts the 5.x files. Stop the container, back up `data/`, and move (do not copy) each directory. The target must be absent or empty.
+
+| Data | Old container path | New container path |
+|---|---|---|
+| MongoDB | `/var/lib/mongodb` | `/data/unifi/data/db` |
+| PostgreSQL cluster `<major>/<name>` | `/var/lib/postgresql/<major>/<name>` | `/data/postgresql/<major>/<name>/data` |
+
+Apply the paths to the host directories that your `docker-compose.yaml` maps to these container paths. 6.x runs PostgreSQL 14. File owners and settings that 5.x kept outside these databases are not carried over. The refusal message in `docker compose logs` lists the paths that apply to your data.
+
+---
+
+## Troubleshooting
+
+```sh
+docker compose logs -f
+docker exec -it unifi-os-server diagnostics
+docker exec unifi-os-server healthcheck
+```
+
+`healthcheck` exits `0` when the server is ready (systemd `running`, UniFi Network application ready, TCP 8080 and 443 listening), `1` when it is not, and `2` when that cannot be determined. `diagnostics` exits `0` when all checks passed and `1` on warnings or failures. Both list all exit codes with `--help`; `NO_COLOR=1` disables colour in `diagnostics`.
+
+<p align="center">
+  <img src=".github/static/diagnostics.gif" alt="diagnostics command output">
+</p>
 
 > [!WARNING]
-> Trivy may report **HIGH** or **CRITICAL** vulnerabilities in this image. Findings in upstream UniFi OS Server components need fixes from Ubiquiti; they are included here once an updated upstream release is available.
+> Trivy may report **HIGH** or **CRITICAL** vulnerabilities in this image. Findings in upstream UniFi OS Server components need fixes from Ubiquiti; they are included here once an updated upstream release is available. Each release lists the Trivy counts per architecture.
 
 ---
 
@@ -283,6 +269,7 @@ flowchart TB
 
 </details>
 
+
 ---
 
 ## Development
@@ -299,30 +286,18 @@ uv run --python 3.9 --locked --group dev ruff format --check .
 uv run --python 3.9 --locked --group dev pytest -p no:cacheprovider -q
 ```
 
-The image build itself (`docker/build.sh`, `03-docker-build.yml`) downloads the official installer (about 1.7 GB) and runs privileged systemd containers, so it normally runs in CI. To build one architecture and push it to your own registry:
+The image build (`docker/build.sh`, `03-docker-build.yml`) downloads the official installer (about 1.7 GB) and runs privileged systemd containers, so it normally runs in CI. To build one architecture and push it to your own registry (`docker/build.sh --help` lists all settings):
 
 ```sh
 docker login registry.example.com   # replace with your registry
 IMAGE_NAME=registry.example.com/unifi-os-server PLATFORMS=linux/amd64 PUSH=true docker/build.sh
 ```
 
-`docker/build.sh --help` lists all settings.
-
-`docker/build.sh` validates every image with the release gate before it publishes anything.
-`SKIP_VALIDATION=true` together with `PUSH=true` is refused, because it would publish an
-unvalidated image. Only the explicit override `ALLOW_UNVALIDATED_PUBLISH=true` allows that
-combination; the GitHub workflow never sets it. Use `PUSH=false` for local builds without
-validation.
+`docker/build.sh` validates every image with the release gate before it publishes anything. `SKIP_VALIDATION=true` together with `PUSH=true` is refused; only the explicit override `ALLOW_UNVALIDATED_PUBLISH=true` allows that combination, and the GitHub workflow never sets it. Use `PUSH=false` for local builds without validation.
 
 ---
 
-## Disclaimer
-
-This project is not affiliated with, endorsed by, or sponsored by Ubiquiti Inc. UniFi and Ubiquiti are trademarks or registered trademarks of Ubiquiti Inc.
-
-## License
-
-Released under the [Apache License 2.0](LICENSE).
+This project is not affiliated with, endorsed by, or sponsored by Ubiquiti Inc. UniFi and Ubiquiti are trademarks or registered trademarks of Ubiquiti Inc. Released under the [Apache License 2.0](LICENSE).
 
 <p align="center">
   <a href="https://www.buymeacoffee.com/tnsteinerx">
