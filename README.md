@@ -138,7 +138,7 @@ The Compose file passes these variables from your shell or `./.env` into the con
 |---|:---:|:---:|---|
 | `UOS_SYSTEM_IP` | — | Recommended | Hostname or IP that UniFi devices use to reach this server, for example `unifi.example.com` |
 | `UOS_SHOW_JOURNAL` | `false` | Optional | `true` forwards the full systemd journal to `docker logs` |
-| `HARDWARE_PLATFORM` | — | Optional | `synology` enables Synology patches with vendor RabbitMQ startup; `synology-legacy` also enables RabbitMQ broker-readiness startup compatibility |
+| `HARDWARE_PLATFORM` | — | Optional | `synology` enables Synology patches. Use `synology-legacy` on older DSM systems where RabbitMQ fails to report readiness |
 
 <details>
 <summary><strong>Fixed instance identifier (<code>UOS_UUID</code>)</strong></summary>

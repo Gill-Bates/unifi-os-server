@@ -77,39 +77,38 @@ chk "Synology block writes only systemd drop-ins for PostgreSQL" bash -c '! grep
 eval "$(extract remove_generated_file_if_exact)"
 eval "$(extract configure_rabbitmq_legacy_startup)"
 eval "$(extract is_synology_platform)"
-eval "$(extract rabbitmq_legacy_startup_enabled)"
 RABBIT_FIX="$WORK/rabbitmq"
 mkdir -p "$RABBIT_FIX"
 printf '[Service]\nExecStartPost=/vendor/policy\n' > "$RABBIT_FIX/high-tier-tuning.conf"
 printf '[Service]\nType=simple\n' > "$RABBIT_FIX/override.conf"
-configure_rabbitmq_legacy_startup false "$RABBIT_FIX"
+configure_rabbitmq_legacy_startup "" "$RABBIT_FIX"
 chk "default compatibility mode removes the exact legacy override" test ! -e "$RABBIT_FIX/override.conf"
 
 printf '[Service]\nType=simple\n# administrator change\n' > "$RABBIT_FIX/override.conf"
-configure_rabbitmq_legacy_startup false "$RABBIT_FIX"
+configure_rabbitmq_legacy_startup synology "$RABBIT_FIX"
 chk "administrator-modified RabbitMQ override is preserved" grep -Fq '# administrator change' "$RABBIT_FIX/override.conf"
 
 rm -f "$RABBIT_FIX/override.conf"
 printf '[Service]\nType=simple\n' > "$WORK/rabbitmq-target"
 ln -s "$WORK/rabbitmq-target" "$RABBIT_FIX/override.conf"
-configure_rabbitmq_legacy_startup false "$RABBIT_FIX"
+configure_rabbitmq_legacy_startup synology "$RABBIT_FIX"
 chk "symlinked RabbitMQ override is preserved" test -L "$RABBIT_FIX/override.conf"
 
 rm -f "$RABBIT_FIX/override.conf"
-configure_rabbitmq_legacy_startup true "$RABBIT_FIX"
+configure_rabbitmq_legacy_startup synology-legacy "$RABBIT_FIX"
 chk "compatibility mode writes an early RabbitMQ drop-in" test -f "$RABBIT_FIX/00-uos-rabbitmq-legacy.conf"
 chk "compatibility mode selects Type=simple" grep -Fxq 'Type=simple' "$RABBIT_FIX/00-uos-rabbitmq-legacy.conf"
 chk "compatibility readiness uses a bounded broker startup check" grep -Eq '^ExecStartPost=/usr/bin/timeout .* 120s /usr/sbin/rabbitmqctl wait --pid \$MAINPID --timeout 115$' "$RABBIT_FIX/00-uos-rabbitmq-legacy.conf"
 chk "compatibility drop-in does not reset vendor ExecStartPost policies" bash -c '! grep -Fxq "ExecStartPost=" "$1"' _ "$RABBIT_FIX/00-uos-rabbitmq-legacy.conf"
 chk "compatibility setup preserves vendor policy drop-ins" grep -Fxq 'ExecStartPost=/vendor/policy' "$RABBIT_FIX/high-tier-tuning.conf"
-configure_rabbitmq_legacy_startup false "$RABBIT_FIX"
+configure_rabbitmq_legacy_startup synology "$RABBIT_FIX"
 chk "opt-out removes the exact compatibility drop-in" test ! -e "$RABBIT_FIX/00-uos-rabbitmq-legacy.conf"
 
 RABBIT_COLLISION="$WORK/rabbitmq-collision"
 mkdir -p "$RABBIT_COLLISION"
 printf '[Service]\n# administrator-owned\n' > "$RABBIT_COLLISION/00-uos-rabbitmq-legacy.conf"
 log_error() { :; }
-compatibility_write_refuses_collision() { ! configure_rabbitmq_legacy_startup true "$RABBIT_COLLISION"; }
+compatibility_write_refuses_collision() { ! configure_rabbitmq_legacy_startup synology-legacy "$RABBIT_COLLISION"; }
 chk "compatibility mode refuses to overwrite a non-generated drop-in" compatibility_write_refuses_collision
 chk "compatibility mode preserves a non-generated drop-in" grep -Fq '# administrator-owned' "$RABBIT_COLLISION/00-uos-rabbitmq-legacy.conf"
 
@@ -121,10 +120,10 @@ chk "compatibility mode preserves a drop-in symlink" test -L "$RABBIT_COLLISION/
 
 chk "Synology platform selector accepts the default patched mode" is_synology_platform synology
 chk "Synology platform selector accepts the explicit legacy mode" is_synology_platform synology-legacy
-chk "Synology platform selector rejects unrelated values" bash -c '! is_synology_platform unknown' _
-chk "legacy RabbitMQ startup requires the explicit legacy platform value" rabbitmq_legacy_startup_enabled synology-legacy
-plain_synology_uses_vendor_startup() { ! rabbitmq_legacy_startup_enabled synology; }
-unset_platform_uses_vendor_startup() { ! rabbitmq_legacy_startup_enabled ""; }
+unknown_platform_is_rejected() { ! is_synology_platform unknown; }
+chk "Synology platform selector rejects unrelated values" unknown_platform_is_rejected
+plain_synology_uses_vendor_startup() { configure_rabbitmq_legacy_startup synology "$RABBIT_FIX" && test ! -e "$RABBIT_FIX/00-uos-rabbitmq-legacy.conf"; }
+unset_platform_uses_vendor_startup() { configure_rabbitmq_legacy_startup "" "$RABBIT_FIX" && test ! -e "$RABBIT_FIX/00-uos-rabbitmq-legacy.conf"; }
 chk "plain Synology keeps vendor RabbitMQ startup" plain_synology_uses_vendor_startup
 chk "unset platform keeps vendor RabbitMQ startup" unset_platform_uses_vendor_startup
 chk "Compose documents both Synology platform values" grep -Fq 'synology-legacy' "$REPO/docker-compose.yaml"

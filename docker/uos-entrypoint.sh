@@ -140,7 +140,7 @@ remove_generated_file_if_exact() {
 }
 
 configure_rabbitmq_legacy_startup() {
-    local enabled="$1" dropin_dir="${2:-/etc/systemd/system/rabbitmq-server.service.d}"
+    local platform="$1" dropin_dir="${2:-/etc/systemd/system/rabbitmq-server.service.d}"
     local legacy_override="$dropin_dir/override.conf"
     local compatibility_dropin="$dropin_dir/00-uos-rabbitmq-legacy.conf"
     local legacy_override_content=$'[Service]\nType=simple\n'
@@ -148,7 +148,7 @@ configure_rabbitmq_legacy_startup() {
 
     remove_generated_file_if_exact "$legacy_override" "$legacy_override_content"
 
-    if [ "$enabled" != "true" ]; then
+    if [ "$platform" != "synology-legacy" ]; then
         remove_generated_file_if_exact "$compatibility_dropin" "$compatibility_dropin_content"
         return 0
     fi
@@ -169,10 +169,6 @@ configure_rabbitmq_legacy_startup() {
 
 is_synology_platform() {
     [ "$1" = "synology" ] || [ "$1" = "synology-legacy" ]
-}
-
-rabbitmq_legacy_startup_enabled() {
-    [ "$1" = "synology-legacy" ]
 }
 
 # -----------------------------------------------------------------------------
@@ -336,11 +332,8 @@ list_pg_clusters() {
 
 # Apply Synology patches
 SYS_VENDOR="/sys/class/dmi/id/sys_vendor"
-SYNOLOGY_HARDWARE=false
 if { [ -f "$SYS_VENDOR" ] && grep -qs "Synology" "$SYS_VENDOR"; } \
     || is_synology_platform "${HARDWARE_PLATFORM:-}"; then
-    SYNOLOGY_HARDWARE=true
-
     if is_synology_platform "${HARDWARE_PLATFORM:-}"; then
         log_info "HARDWARE_PLATFORM=${HARDWARE_PLATFORM}, applying patches..."
     else
@@ -378,11 +371,7 @@ if { [ -f "$SYS_VENDOR" ] && grep -qs "Synology" "$SYS_VENDOR"; } \
 fi
 
 # Keep the vendor Type=notify default unless the explicit legacy platform value is selected.
-if rabbitmq_legacy_startup_enabled "${HARDWARE_PLATFORM:-}"; then
-    configure_rabbitmq_legacy_startup true
-else
-    configure_rabbitmq_legacy_startup false
-fi
+configure_rabbitmq_legacy_startup "${HARDWARE_PLATFORM:-}"
 
 # Set UOS_SYSTEM_IP for device adoption
 UNIFI_SYSTEM_PROPERTIES="/var/lib/unifi/system.properties"
