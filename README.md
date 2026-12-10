@@ -22,16 +22,6 @@
 > [!WARNING]
 > **UniFi OS 5.x data does not carry over to 6.x.** The container refuses to start on a 5.x database layout. Upgrade by backup and restore into fresh volumes; see [Upgrading from 5.x to 6.x](#upgrading-from-5x-to-6x).
 
-| | |
-|---|---|
-| **Official software** | The `uosserver` image is extracted from Ubiquiti's installer and run under systemd |
-| **Multi-architecture** | `linux/amd64` and `linux/arm64` under one manifest |
-| **Persistent** | All state lives in bind mounts under `./data` and survives container recreation |
-| **Built and checked in CI** | A daily workflow looks for new releases; an image is published only after a release gate (healthcheck, diagnostics, restart, recreate) passed on both architectures |
-| **Diagnostics** | `diagnostics` checks services, databases, ports, disk space, mounts and journal errors |
-
----
-
 ## 🚀 Quick Start
 
 Needs a Linux host with cgroup v2 and Docker Engine with the Compose plugin.
