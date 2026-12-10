@@ -299,7 +299,14 @@ uv run --python 3.9 --locked --group dev ruff format --check .
 uv run --python 3.9 --locked --group dev pytest -p no:cacheprovider -q
 ```
 
-The image build itself (`docker/build.sh`, `03-docker-build.yml`) downloads the official installer (about 1.7 GB) and runs privileged systemd containers, so it normally runs in CI; `docker/build.sh --help` lists its settings.
+The image build itself (`docker/build.sh`, `03-docker-build.yml`) downloads the official installer (about 1.7 GB) and runs privileged systemd containers, so it normally runs in CI. To build one architecture and push it to your own registry:
+
+```sh
+docker login registry.example.com   # replace with your registry
+IMAGE_NAME=registry.example.com/unifi-os-server PLATFORMS=linux/amd64 PUSH=true docker/build.sh
+```
+
+`docker/build.sh --help` lists all settings.
 
 `docker/build.sh` validates every image with the release gate before it publishes anything.
 `SKIP_VALIDATION=true` together with `PUSH=true` is refused, because it would publish an
