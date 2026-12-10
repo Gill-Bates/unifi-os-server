@@ -102,16 +102,14 @@ A `.unf` file restores Network settings and device configurations only, not OS a
 
 #### Alternative: move the database directories (unsupported, no warranty)
 
-Instead of backup and restore, you can move the old database directories into the 6.x layout. This path is not verified: it is unknown whether 6.x accepts 5.x database files of every version, and the guard does not check it. Stop the container, keep a full copy of `data/`, then move each directory; the target must be absent or empty, and nothing may stay behind in the old path, otherwise the guard keeps refusing.
+Instead of backup and restore, you can move the old database directories into the 6.x layout. This is unsupported and unverified: the guard does not check whether 6.x accepts the 5.x files. Stop the container, back up `data/`, and move (do not copy) each directory. The target must be absent or empty.
 
 | Data | Old container path | New container path |
 |---|---|---|
 | MongoDB | `/var/lib/mongodb` | `/data/unifi/data/db` |
 | PostgreSQL cluster `<major>/<name>` | `/var/lib/postgresql/<major>/<name>` | `/data/postgresql/<major>/<name>/data` |
 
-Apply the paths to the host directories that your `docker-compose.yaml` maps to these container paths; with the default file, `/data` is `./data/data`, `/var/lib/mongodb` is `./data/var-lib-mongodb` and `/var/lib/postgresql` is `./data/var-lib-postgresql`.
-
-The 6.x image runs PostgreSQL 14. Moved files can carry a numeric owner that does not exist in the image. Settings that 5.x kept outside these databases do not move with them. The refusal message in `docker compose logs` lists the paths that apply to your data.
+Apply the paths to the host directories that your `docker-compose.yaml` maps to these container paths. 6.x runs PostgreSQL 14. File owners and settings that 5.x kept outside these databases are not carried over. The refusal message in `docker compose logs` lists the paths that apply to your data.
 
 ---
 
@@ -123,18 +121,7 @@ docker exec -it unifi-os-server diagnostics
 docker exec unifi-os-server healthcheck
 ```
 
-`healthcheck` answers one question: is the server ready? It checks that systemd reports `running`, that the UniFi Network application reports ready, and that TCP 8080 and 443 listen. Exit code `0` means ready, `1` not ready, `2` not determinable (treated as not ready), `64` bad argument.
-
-| `diagnostics` exit code | Meaning |
-|:---:|---|
-| `0` | All checks passed |
-| `1` | Warnings or failures |
-| `2` | Required tools are missing |
-| `64` | Unknown argument |
-| `70` | Internal error in the tool (a bug, not a finding) |
-| `130` / `143` | Interrupted (SIGINT / SIGTERM) |
-
-`diagnostics --help` lists the options; `NO_COLOR=1` disables colour. The tool is written in Python (standard library only) and ships as one file, `/usr/local/bin/diagnostics`, a zipapp that `docker/build.sh` builds once from `docker/uos_diagnostics/`, so amd64 and arm64 images carry the same archive. The image needs `python3` 3.9 or newer; the release gate checks this on both architectures.
+`healthcheck` exits `0` when the server is ready (systemd `running`, UniFi Network application ready, TCP 8080 and 443 listening), `1` when it is not, and `2` when that cannot be determined. `diagnostics` exits `0` when all checks passed and `1` on warnings or failures. Both tools list all exit codes with `--help`; `NO_COLOR=1` disables colour in `diagnostics`.
 
 <p align="center">
   <img src=".github/static/diagnostics.gif" alt="diagnostics command output">
