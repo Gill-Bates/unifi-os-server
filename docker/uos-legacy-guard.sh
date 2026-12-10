@@ -118,7 +118,7 @@ _uos_lg_print_refusal() {
         printf '%s' "$moves" >&2
         printf '%s\n' \
             "Not verified: database version compatibility (UniFi OS 6.x runs PostgreSQL 14 and its own MongoDB), numeric file owners," \
-            "and settings that 5.x kept outside these databases. Ownership repair: README, Ownership of carried-over data." >&2
+            "and settings that 5.x kept outside these databases." >&2
     fi
 }
 

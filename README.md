@@ -111,7 +111,7 @@ Instead of backup and restore, you can move the old database directories into th
 
 Apply the paths to the host directories that your `docker-compose.yaml` maps to these container paths; with the default file, `/data` is `./data/data`, `/var/lib/mongodb` is `./data/var-lib-mongodb` and `/var/lib/postgresql` is `./data/var-lib-postgresql`.
 
-The 6.x image runs PostgreSQL 14. Moved files can carry a numeric owner that does not exist in the image; see [Ownership of carried-over data](#ownership-of-carried-over-data). Settings that 5.x kept outside these databases do not move with them. The refusal message in `docker compose logs` lists the paths that apply to your data.
+The 6.x image runs PostgreSQL 14. Moved files can carry a numeric owner that does not exist in the image. Settings that 5.x kept outside these databases do not move with them. The refusal message in `docker compose logs` lists the paths that apply to your data.
 
 ---
 
@@ -140,64 +140,6 @@ docker exec unifi-os-server healthcheck
   <img src=".github/static/diagnostics.gif" alt="diagnostics command output">
 </p>
 
-`diagnostics` also reports the numeric owner of the active PostgreSQL and MongoDB data directories and log files ("File Ownership"), which PostgreSQL cluster a component depends on and which one it demonstrably uses ("PostgreSQL Service Mapping"), and units in `start-limit-hit` ("Start Limits"). The mapping stays `UNKNOWN` until an established connection or a readable connection setting proves it; a systemd `After=`, `Requires=` or `BindsTo=` alone does not. The tool only reads; it never changes owners, databases, units or volumes.
-
-### Ownership of carried-over data
-
-Data that was copied from another installation can carry a numeric owner that does not exist in this image. The following procedure repairs ownership on identified paths. For a major-version upgrade, follow [Upgrading from 5.x to 6.x](#upgrading-from-5x-to-6x).
-
-Symptoms in `docker exec unifi-os-server journalctl -b -u 'postgresql@*' -u ulp-go`:
-
-```text
-postgresql@14-main[313]: Error: The cluster is owned by user id 10100 which does not exist
-postgresql@14-main: Can't open PID file ... Failed with result 'protocol'
-postgresql@14-main[313]: Error: Could not open logfile /var/log/postgresql/postgresql-14-main.log
-ulp-go.service: Start request repeated too quickly.
-```
-
-1. Find the affected paths and their numeric owner. In the observed case `id postgres` printed `uid=100 gid=104`, the main cluster and its logs were `10100:104`, and `getent passwd 10100` printed nothing. The "File Ownership" section of `diagnostics` lists the same paths.
-
-    ```sh
-    docker exec unifi-os-server id postgres
-    docker exec unifi-os-server getent passwd 10100
-    docker exec unifi-os-server stat -c '%u:%g %n' /data/postgresql/14/main/data/PG_VERSION /data/postgresql/14/apps/data/PG_VERSION
-    docker exec unifi-os-server ls -ln /var/log/postgresql
-    ```
-
-2. Back up `./data` on the host.
-3. Verify the target user. The cluster that the image created itself (`apps`) shows the owner the service user must have; it must equal the `uid` of `id postgres`. Continue only when the affected paths differ from it and their uid does not resolve.
-4. Stop the services that use the cluster.
-
-    ```sh
-    docker exec unifi-os-server systemctl stop ulp-go unifi-identity-update postgresql@14-main
-    ```
-
-5. Correct the owner on the identified paths only. In the observed case that was the main cluster directory, whose 4353 files all carried the old owner, and its log files. Do not run `chown -R` on `/data`, `/var/log` or other directories that hold files of other owners.
-
-    ```sh
-    docker exec unifi-os-server chown -R postgres /data/postgresql/14/main
-    docker exec unifi-os-server chown postgres /var/log/postgresql/postgresql-14-main.log
-    docker exec unifi-os-server find /data/postgresql/14/main ! -user postgres
-    ```
-
-6. Start the cluster, then reset the start limit of the services that reached it and start them.
-
-    ```sh
-    docker exec unifi-os-server systemctl start postgresql@14-main
-    docker exec unifi-os-server systemctl reset-failed ulp-go unifi-identity-update
-    docker exec unifi-os-server systemctl start ulp-go unifi-identity-update
-    ```
-
-7. Check the result.
-
-    ```sh
-    docker exec unifi-os-server pg_lsclusters
-    docker exec unifi-os-server systemctl --failed
-    docker exec unifi-os-server healthcheck
-    docker exec unifi-os-server diagnostics
-    ```
-
-`diagnostics` lists the `networkd-dispatcher` entries `UnknownState` with operational state `-` as known, non-blocking information. All other journal errors stay listed.
 
 ---
 

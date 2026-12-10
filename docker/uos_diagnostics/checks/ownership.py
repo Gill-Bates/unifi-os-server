@@ -88,8 +88,8 @@ def _hints(row: CheckResult, path: str, owner: Owner, expect: Expect) -> CheckRe
     row.hint(f"Seen: {path} has the numeric owner {owner[0]}:{owner[1]}; expected {target}.")
     row.hint("Possible cause: data or logs carried over from an install where the service user had another uid.")
     row.hint(
-        "Next: compare with 'stat', 'id <service user>' and 'getent passwd <uid>', then follow the README "
-        "section 'Ownership of carried-over data'. Do not run a blanket chown."
+        "Next: compare with 'stat', 'id <service user>' and 'getent passwd <uid>', then correct the owner "
+        "of the affected paths only. Do not run a blanket chown."
     )
     return row
 
@@ -194,7 +194,7 @@ def _stale_row(stale: list[str]) -> CheckResult:
     row = warn("Unused files", f"{len(stale)} old or unused path(s) with an owner that does not match: {shown}")
     row.hint("Seen: rotated logs or unused data with a numeric owner that does not resolve or is not the service user.")
     row.hint("Possible cause: data or logs carried over from an install where the service user had another uid.")
-    return row.hint("Next: they do not stop a service; see the README section 'Ownership of carried-over data'.")
+    return row.hint("Next: they do not stop a service.")
 
 
 def _mongo_expect(ctx: Context, ids: Ids) -> Expect:

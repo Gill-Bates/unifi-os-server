@@ -349,7 +349,7 @@ class OwnershipTest(SimTestCase):
         hints = " ".join(d.text for d in row.details)
         self.assertIn("postgres (uid", hints)
         self.assertIn("carried over from an install where the service user had another uid", hints)
-        self.assertIn("README section 'Ownership of carried-over data'", hints)
+        self.assertIn("correct the owner of the affected paths only", hints)
         self.assertNotIn("chown -R", hints)
         self.assertEqual(rows["PostgreSQL 14-apps data"].status, Status.OK)
 
