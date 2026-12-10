@@ -131,11 +131,28 @@ validate_bool_env() {
     esac
 }
 
+file_has_exact_content() {
+    local path="$1" expected="$2"
+
+    [ -f "$path" ] && [ ! -L "$path" ] && cmp -s "$path" <(printf '%s' "$expected")
+}
+
 remove_generated_file_if_exact() {
     local path="$1" expected="$2"
 
-    if [ -f "$path" ] && [ ! -L "$path" ] && cmp -s "$path" <(printf '%s' "$expected"); then
+    if file_has_exact_content "$path" "$expected"; then
         rm -- "$path"
+    fi
+}
+
+# Publish via rename so an interrupted start never leaves a partial drop-in behind.
+write_file_atomically() {
+    local path="$1" content="$2" tmp
+
+    tmp="$(mktemp "$path.XXXXXX")" || return 1
+    if ! { printf '%s' "$content" > "$tmp" && chmod 0644 "$tmp" && mv -f -- "$tmp" "$path"; }; then
+        rm -f -- "$tmp"
+        return 1
     fi
 }
 
@@ -146,16 +163,27 @@ configure_rabbitmq_legacy_startup() {
     local legacy_override_content=$'[Service]\nType=simple\n'
     local compatibility_dropin_content=$'[Service]\nType=simple\nExecStartPost=/usr/bin/timeout --kill-after=5s 120s /usr/sbin/rabbitmqctl wait --pid $MAINPID --timeout 115\n'
 
-    remove_generated_file_if_exact "$legacy_override" "$legacy_override_content"
+    case "$platform" in
+        ""|synology|synology-legacy) ;;
+        *)
+            log_warn "Unknown HARDWARE_PLATFORM '$platform' (valid: synology, synology-legacy); using vendor RabbitMQ startup"
+            ;;
+    esac
+
+    # Only the Synology paths ever generated the old override.conf; elsewhere it is user-owned.
+    if is_synology_platform "$platform"; then
+        remove_generated_file_if_exact "$legacy_override" "$legacy_override_content"
+    fi
 
     if [ "$platform" != "synology-legacy" ]; then
-        remove_generated_file_if_exact "$compatibility_dropin" "$compatibility_dropin_content"
+        if is_synology_platform "$platform"; then
+            remove_generated_file_if_exact "$compatibility_dropin" "$compatibility_dropin_content"
+        fi
         return 0
     fi
 
     if [ -e "$compatibility_dropin" ] || [ -L "$compatibility_dropin" ]; then
-        if [ -f "$compatibility_dropin" ] && [ ! -L "$compatibility_dropin" ] \
-            && cmp -s "$compatibility_dropin" <(printf '%s' "$compatibility_dropin_content"); then
+        if file_has_exact_content "$compatibility_dropin" "$compatibility_dropin_content"; then
             return 0
         fi
         log_error "Refusing to overwrite existing RabbitMQ drop-in: $compatibility_dropin"
@@ -164,7 +192,7 @@ configure_rabbitmq_legacy_startup() {
 
     mkdir -p "$dropin_dir"
     # This sorts before vendor drop-ins so readiness finishes before their ExecStartPost hooks.
-    printf '%s' "$compatibility_dropin_content" > "$compatibility_dropin"
+    write_file_atomically "$compatibility_dropin" "$compatibility_dropin_content"
 }
 
 is_synology_platform() {

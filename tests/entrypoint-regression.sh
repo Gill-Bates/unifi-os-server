@@ -74,15 +74,26 @@ SYN="$(sed -n '/^# Apply Synology patches/,/^# Set UOS_SYSTEM_IP/p' "$ENTRY")"
 chk "Synology block writes only systemd drop-ins for PostgreSQL" bash -c '! grep -E "postgresql" <<< "$1" | grep -vE "systemd/system/postgresql@|/usr/lib/postgresql|list_pg_clusters|pg_|PG_|# " | grep -q .' _ "$SYN"
 
 # --- RabbitMQ compatibility drop-in is opt-in and removes only owned generated files -----
+eval "$(extract file_has_exact_content)"
 eval "$(extract remove_generated_file_if_exact)"
+eval "$(extract write_file_atomically)"
 eval "$(extract configure_rabbitmq_legacy_startup)"
 eval "$(extract is_synology_platform)"
 RABBIT_FIX="$WORK/rabbitmq"
 mkdir -p "$RABBIT_FIX"
 printf '[Service]\nExecStartPost=/vendor/policy\n' > "$RABBIT_FIX/high-tier-tuning.conf"
 printf '[Service]\nType=simple\n' > "$RABBIT_FIX/override.conf"
+log_warn() { WARNED="$*"; }
+configure_rabbitmq_legacy_startup synology "$RABBIT_FIX"
+chk "Synology mode removes the exact legacy override" test ! -e "$RABBIT_FIX/override.conf"
+
+printf '[Service]\nType=simple\n' > "$RABBIT_FIX/override.conf"
 configure_rabbitmq_legacy_startup "" "$RABBIT_FIX"
-chk "default compatibility mode removes the exact legacy override" test ! -e "$RABBIT_FIX/override.conf"
+chk "non-Synology start keeps an identical manual override" test -f "$RABBIT_FIX/override.conf"
+WARNED=""
+configure_rabbitmq_legacy_startup unraid "$RABBIT_FIX"
+chk "unknown HARDWARE_PLATFORM warns with value and valid values" bash -c '[[ "$1" == *unraid*synology-legacy* ]]' _ "$WARNED"
+rm -f "$RABBIT_FIX/override.conf"
 
 printf '[Service]\nType=simple\n# administrator change\n' > "$RABBIT_FIX/override.conf"
 configure_rabbitmq_legacy_startup synology "$RABBIT_FIX"
@@ -101,8 +112,14 @@ chk "compatibility mode selects Type=simple" grep -Fxq 'Type=simple' "$RABBIT_FI
 chk "compatibility readiness uses a bounded broker startup check" grep -Eq '^ExecStartPost=/usr/bin/timeout .* 120s /usr/sbin/rabbitmqctl wait --pid \$MAINPID --timeout 115$' "$RABBIT_FIX/00-uos-rabbitmq-legacy.conf"
 chk "compatibility drop-in does not reset vendor ExecStartPost policies" bash -c '! grep -Fxq "ExecStartPost=" "$1"' _ "$RABBIT_FIX/00-uos-rabbitmq-legacy.conf"
 chk "compatibility setup preserves vendor policy drop-ins" grep -Fxq 'ExecStartPost=/vendor/policy' "$RABBIT_FIX/high-tier-tuning.conf"
+chk "compatibility write leaves no temp file behind" bash -c '! ls -A "$1" | grep -vxE "00-uos-rabbitmq-legacy.conf|high-tier-tuning.conf"' _ "$RABBIT_FIX"
 configure_rabbitmq_legacy_startup synology "$RABBIT_FIX"
 chk "opt-out removes the exact compatibility drop-in" test ! -e "$RABBIT_FIX/00-uos-rabbitmq-legacy.conf"
+
+RABBIT_INTERRUPTED="$WORK/rabbitmq-interrupted"
+mkdir -p "$RABBIT_INTERRUPTED"
+interrupted_write_leaves_nothing() { ( mv() { return 1; }; ! write_file_atomically "$RABBIT_INTERRUPTED/x.conf" data ) && test -z "$(ls -A "$RABBIT_INTERRUPTED")"; }
+chk "failed publish leaves neither a final nor a temp file" interrupted_write_leaves_nothing
 
 RABBIT_COLLISION="$WORK/rabbitmq-collision"
 mkdir -p "$RABBIT_COLLISION"

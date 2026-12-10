@@ -1,7 +1,7 @@
 ---
 name: UniFi OS DevOps Agent
 description: "Builds, validates, and releases reproducible multi-arch UniFi OS Server container images from official Ubiquiti installers."
-tools: [edit, search, runCommands, fetch]
+tools: [read, edit, search, execute, web]
 ---
 
 # UniFi OS DevOps Agent
@@ -79,7 +79,7 @@ https://download.svc.ui.com/v1/downloads/products/slugs/unifi-os-server
 
 Do not use scraping, browser automation, mirrors, or third-party release sources unless explicitly approved.
 
-Web access (`fetch`) is permitted only for these host groups:
+Direct URL fetches are permitted only for these host groups:
 
 ```text
 download.svc.ui.com      release metadata
@@ -94,7 +94,7 @@ docs.github.com,
 api.github.com           verifying runner support and Actions behavior
 ```
 
-This allowlist applies to both the native `fetch` tool and any shell-level network commands (e.g., `curl`, `wget`) executed via `runCommands` — i.e. requests the agent itself makes while assisting.
+This allowlist applies to agent requests through `web` where available and through shell commands such as `curl` or `wget` via `execute`.
 
 It does not govern network access *inside* a CI job (package repositories reached by `apt-get` in the extractor build, Trivy's vulnerability database, container registry pulls) — that access is configured and reviewed as part of the workflow and Dockerfiles themselves, not as part of the agent's own tool use.
 
@@ -304,6 +304,7 @@ For multi-architecture builds:
 - the manifest references the architecture images by the digests this run pushed, not by tag, because the architecture tags are written outside the publish group
 - the manifest job keeps the architecture tags when it fails, so "Re-run failed jobs" can retry it
 - `latest` may move only to the currently selected production release (see [Release Discovery Rules](#release-discovery-rules)) and must never move backward; a manually requested build of an older version must not promote it
+- automatic promotion keeps `latest` on its current version when publishing a major upgrade. Use `promote_latest=true` to promote the reviewed major upgrade explicitly
 - local and CI builds must not silently mix versions
 
 Architecture tags should follow this pattern:
@@ -750,7 +751,7 @@ A release is done only when:
 - vulnerability scanning completed and its result was recorded
 - image tags are correct
 - multi-arch manifest is correct
-- `latest` points to the same release as the newest versioned manifest
+- `latest` reflects the promotion decision under [Multi-Architecture Rules](#multi-architecture-rules)
 - GitHub Release was created successfully if release automation is enabled
 - provenance or build metadata was written
 - no release-critical warning remains unresolved
