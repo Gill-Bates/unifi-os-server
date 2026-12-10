@@ -5,9 +5,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const ARCHES = ['amd64', 'arm64'];
-const FIELDS = ['version', 'digest', 'image_id', 'trivy_status', 'trivy_critical', 'trivy_high'];
+const FIELDS = ['version', 'digest', 'image_id', 'gate', 'validated_image_id', 'diagnostics_pyz_sha256', 'trivy_status', 'trivy_critical', 'trivy_high'];
 const VERSION_RE = /^[0-9]+(\.[0-9]+){2,3}$/;
 const SHA_RE = /^sha256:[0-9a-f]{64}$/;
+const HEX64_RE = /^[0-9a-f]{64}$/;
 const COUNT_RE = /^[0-9]+$/;
 const TRIVY_STATUS = new Set(['', 'ok', 'invalid']);
 
@@ -21,6 +22,15 @@ function checkRecord(record, pushed) {
     throw new Error(`${arch}: ${pushed ? 'pushed image has no valid digest' : 'digest present although nothing was pushed'}`);
   }
   if (record.image_id !== '' && !SHA_RE.test(record.image_id)) throw new Error(`${arch}: invalid image_id`);
+  if (record.validated_image_id !== '' && !SHA_RE.test(record.validated_image_id)) throw new Error(`${arch}: invalid validated_image_id`);
+  if (!['', 'passed'].includes(record.gate)) throw new Error(`${arch}: invalid gate ${JSON.stringify(record.gate)}`);
+  // A pushed image must be exactly the one the passed gate validated.
+  if (pushed && (record.gate !== 'passed' || !SHA_RE.test(record.image_id) || record.validated_image_id !== record.image_id)) {
+    throw new Error(`${arch}: pushed image is not bound to a passed gate`);
+  }
+  if (!HEX64_RE.test(record.diagnostics_pyz_sha256)) {
+    throw new Error(`${arch}: diagnostics archive hash is missing or not 64 hex characters`);
+  }
   if (!TRIVY_STATUS.has(record.trivy_status)) throw new Error(`${arch}: invalid trivy_status`);
   for (const field of ['trivy_critical', 'trivy_high']) {
     if (record[field] !== '' && !COUNT_RE.test(record[field])) throw new Error(`${arch}: invalid ${field}`);
@@ -43,7 +53,11 @@ function collectBuildResults(records, { pushed }) {
     if (outputs.version !== undefined && outputs.version !== record.version) {
       throw new Error(`version mismatch between architectures: ${outputs.version} vs ${arch}=${record.version}`);
     }
+    if (outputs.diagnostics_pyz_sha256 !== undefined && outputs.diagnostics_pyz_sha256 !== record.diagnostics_pyz_sha256) {
+      throw new Error(`diagnostics archive differs between architectures: ${outputs.diagnostics_pyz_sha256} vs ${arch}=${record.diagnostics_pyz_sha256}`);
+    }
     outputs.version = record.version;
+    outputs.diagnostics_pyz_sha256 = record.diagnostics_pyz_sha256;
     outputs[`image_digest_${arch}`] = record.digest;
     outputs[`image_id_${arch}`] = record.image_id;
     outputs[`trivy_status_${arch}`] = record.trivy_status;

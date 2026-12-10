@@ -1,0 +1,133 @@
+# .github/workflows/01-ci.yml — Run existing regression suites; related: 03-docker-build.yml.
+name: 01 · Regression Tests
+run-name: 01-ci-${{ github.run_number }}
+
+on:
+  push:
+    # Every branch, so feature branches get regression results before a PR exists.
+    branches: ['**']
+    paths:
+      - '**'
+      - '!**.md'
+      # Golden files the release-notes tests compare against.
+      - 'tests/fixtures/**'
+  pull_request:
+    branches: [main]
+    paths:
+      - '**'
+      - '!**.md'
+      - 'tests/fixtures/**'
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/main' }}
+
+jobs:
+  lint:
+    name: Lint (shellcheck)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: bash --noprofile --norc -euo pipefail {0}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: shellcheck is available
+        run: command -v shellcheck && shellcheck --version
+      - name: shellcheck on the repository scripts
+        run: git ls-files -z '*.sh' | xargs -0 shellcheck -S warning
+  ruff:
+    name: Ruff
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: bash --noprofile --norc -euo pipefail {0}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.13"
+          python-version: "3.9"
+          # Both uv jobs would otherwise race to save the same cache key.
+          cache-suffix: ruff
+      # ruff is pinned in pyproject.toml and resolved through uv.lock.
+      - name: Ruff lint
+        if: ${{ !cancelled() }}
+        run: uv run --python 3.9 --locked --group dev ruff check --output-format=github .
+      - name: Ruff format
+        if: ${{ !cancelled() }}
+        run: uv run --python 3.9 --locked --group dev ruff format --check --diff .
+  regression:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    defaults:
+      run:
+        shell: bash --noprofile --norc -euo pipefail {0}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: Release regression tests
+        if: ${{ !cancelled() }}
+        env:
+          TMPDIR: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+        run: node --test tests/*.test.js
+      - name: Entrypoint PostgreSQL regression tests
+        if: ${{ !cancelled() }}
+        env:
+          TMPDIR: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+        run: bash tests/entrypoint-regression.sh
+      - name: Release gate regression tests
+        if: ${{ !cancelled() }}
+        env:
+          TMPDIR: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+        run: bash tests/release-gate-regression.sh
+  # Own job: the tests must run under the real Python 3.9 that the image ships.
+  python-tests:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash --noprofile --norc -euo pipefail {0}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up uv with Python 3.9
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.13"
+          python-version: "3.9"
+          cache-suffix: pytest
+      - name: Diagnostics Python tests
+        env:
+          TMPDIR: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+        # The project is declared package = false, so --locked installs only the dev group.
+        run: uv run --python 3.9 --locked --group dev pytest -p no:cacheprovider -q

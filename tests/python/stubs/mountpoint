@@ -1,0 +1,2 @@
+#!/bin/bash
+grep -qxF -- "${@: -1}" "$DIAG_FX/mountpoints"

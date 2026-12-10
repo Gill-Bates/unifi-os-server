@@ -1,0 +1,8 @@
+#!/bin/bash
+[ -e "$DIAG_FX/ss.hang" ] && exec sleep 600
+[ -e "$DIAG_FX/ss.fail" ] && { echo "ss: netlink error" >&2; exit 1; }
+out=ss.out
+for a in "$@"; do
+  case "$a" in -*x*) out=ss.unix.out ;; -*l*) ;; -*t*) [ "$out" = ss.out ] && out=ss.estab.out ;; esac
+done
+[ -f "$DIAG_FX/$out" ] && cat "$DIAG_FX/$out"; exit 0

@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
+#
+# docker/lib/registry-version.sh
+# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+#
+
 # Shared Docker Hub / OCI registry version-resolution helpers.
 #
 # Sourced by both docker/build.sh (local/CI build) and the create-manifest
-# job in .github/workflows/docker-build.yml (via bash --noprofile --norc
+# job in .github/workflows/03-docker-build.yml (via bash --noprofile --norc
 # defaults: shell), so that "what is the currently published :latest
 # version" and "is candidate >= baseline" have exactly one implementation.
 #
@@ -26,6 +31,15 @@ version_ge() {
     local baseline="$2"
 
     [[ "$(printf '%s\n%s\n' "$baseline" "$candidate" | sort -V | tail -n 1)" == "$candidate" ]]
+}
+
+# version_is_major_upgrade CANDIDATE BASELINE
+# Returns success if CANDIDATE has a higher major component than BASELINE (an empty BASELINE has none).
+version_is_major_upgrade() {
+    local candidate="$1"
+    local baseline="$2"
+    [[ -n "$baseline" ]] || return 1
+    (( 10#${candidate%%.*} > 10#${baseline%%.*} ))
 }
 
 # docker_hub_repo_path IMAGE_NAME

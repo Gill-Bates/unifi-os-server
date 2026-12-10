@@ -1,4 +1,6 @@
 uos*/
+# uos*/ targets installer extraction dirs; the diagnostics package is source.
+!docker/uos_diagnostics/
 unifi-os-server.conf
 *.har
 unifi-os-server.xml
@@ -12,5 +14,34 @@ full_codebase*
 .omc/
 .omx/
 .vscode/
-.agents/COORDINATOR.md
-.agents/OPEN_TASKS.md
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+
+# Local agent and workflow state and scratch output
+.agents/
+
+# Local environment variants and compose overrides
+.env.*
+!.env.example
+compose.override.yaml
+docker-compose.override.yaml
+
+# Python (diagnostics port, tests)
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Node test runner
+node_modules/
+
+# Trivy scan output (CI uploads these as artifacts and release assets)
+trivy-*.json
+*.sarif
+.trivycache/

@@ -1,0 +1,14 @@
+#!/bin/bash
+[ -e "$DIAG_FX/pg/hang" ] && exec sleep 600
+[ -e "$DIAG_FX/pg/timeout" ] && exit 124
+[ -e "$DIAG_FX/pg/fail" ] && { echo "psql: error: connection to server failed" >&2; exit 2; }
+port=""; prev=""
+for a in "$@"; do [ "$prev" = -p ] && port="$a"; prev="$a"; done
+dd="$DIAG_FX/pg/datadir"; db="$DIAG_FX/pg/databases"
+[ -f "$dd.$port" ] && dd="$dd.$port"; [ -f "$db.$port" ] && db="$db.$port"
+case "$*" in
+  *current_setting*)
+    echo "D:$(cat "$dd")"
+    while IFS= read -r n; do [ -n "$n" ] && echo "N:$n"; done < "$db" ;;
+  *) cat "$DIAG_FX/pg/databases" ;;
+esac

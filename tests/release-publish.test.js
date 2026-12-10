@@ -1,3 +1,8 @@
+//
+// tests/release-publish.test.js
+// Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+//
+
 'use strict';
 // Run with: node --test tests/*.test.js
 
@@ -170,7 +175,7 @@ test('a missing explicitly required report never publishes, even with no assets'
 test('workflow publishes only validated optional reports and renders unavailable scans as Unknown', async () => {
   const fs = require('node:fs');
   const path = require('node:path');
-  const workflow = fs.readFileSync(path.join(__dirname, '../.github/workflows/docker-build.yml'), 'utf8');
+  const workflow = fs.readFileSync(path.join(__dirname, '../.github/workflows/03-docker-build.yml'), 'utf8');
   const script = workflow.split('      - name: Publish GitHub Release (draft first)')[1]
     .split('          script: |\n')[1].split('\n  prune-registry:')[0]
     .split('\n').map((line) => line.replace(/^ {12}/, '')).join('\n');

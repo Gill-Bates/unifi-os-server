@@ -1,4 +1,9 @@
-#!/bin/bash
+#!/usr/bin/env bash
+#
+# docker/extract-uosserver.sh
+# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+#
+
 # Runs inside the extractor container to:
 # 1. Download and run the Ubiquiti installer.
 # 2. Export the extracted uosserver image to /output/uosserver.tar.

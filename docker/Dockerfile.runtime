@@ -27,9 +27,14 @@ ENV UOS_SHOW_JOURNAL="false"
 
 # Copy our entrypoint that configures the container before starting systemd
 COPY --chmod=755 docker/uos-entrypoint.sh /usr/local/bin/uos-entrypoint.sh
+# The fail-closed legacy-data guard the entrypoint sources before any service starts
+COPY --chmod=644 docker/uos-legacy-guard.sh /usr/local/lib/uos/legacy-guard.sh
 
-# Copy diagnostics tool
-COPY --chmod=755 docker/diagnostics.sh /usr/local/bin/diagnostics
+# The diagnostics zipapp comes from the "diagnostics-pyz" build context that docker/build.sh
+# provides, so one archive is built once and shipped unchanged for every architecture.
+COPY --chmod=755 --from=diagnostics-pyz diagnostics.pyz /usr/local/bin/diagnostics
+# Copy the readiness probe used by the release gate
+COPY --chmod=755 docker/healthcheck.sh /usr/local/bin/healthcheck
 
 # systemd needs SIGRTMIN+3 for clean shutdown
 STOPSIGNAL SIGRTMIN+3

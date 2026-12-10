@@ -1,6 +1,6 @@
-# .github/workflows/docker-build.yml — Build and publish images; related: ci.yml, check-updates.yml.
-name: Build & Push Docker Image
-run-name: docker-build-${{ github.run_number }}
+# .github/workflows/03-docker-build.yml — Build and publish images; related: 01-ci.yml, 02-check-updates.yml.
+name: 03 · Build & Push Docker Image
+run-name: 03-docker-build-${{ github.run_number }}
 
 permissions:
   contents: read
@@ -40,7 +40,7 @@ on:
           - 'true'
           - 'false'
       promote_latest:
-        description: 'Update Docker latest tag and mark release latest'
+        description: 'Update Docker latest tag and mark release latest. auto promotes within the major line behind latest and withholds a major upgrade; true promotes after you reviewed the build.'
         required: false
         default: 'auto'
         type: choice
@@ -78,14 +78,22 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Documentation-only commits can lack a push CI run; check the build's own commit.
+  ci-gate:
+    name: Run regression gate
+    uses: ./.github/workflows/01-ci.yml
+    permissions:
+      contents: read
+
   build:
     name: Build ${{ matrix.arch }} image
+    needs: [ci-gate]
     runs-on: ${{ matrix.runner }}
     # Backstop only. build.sh bounds itself well below this (extraction 30min +
-    # validation ~25min), so its own timeouts fire first and still run the
+    # validation: three 8min gate waits, diagnostics and stops ~35min), so its own timeouts fire first and still run the
     # failure-artifact upload. A job timeout cancels the job outright and takes
     # those artifacts with it, so it must sit *above* the internal ceiling.
-    timeout-minutes: 75
+    timeout-minutes: 95
     permissions:
       contents: read
     strategy:
@@ -144,6 +152,8 @@ jobs:
         env:
           IMAGE_NAME: ${{ env.IMAGE_NAME }}
           PUSH: 'false'
+          # The gate result lands here; the later steps accept only the image ID it records.
+          BUILD_ARTIFACTS_DIR: ${{ runner.temp }}/uos-build-${{ matrix.arch }}
           PLATFORMS: ${{ matrix.platform }}
           VERSION: ${{ github.event.inputs.version }}
           INPUT_VERSION: ${{ github.event.inputs.version }}
@@ -189,23 +199,34 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: failure-artifacts-${{ matrix.arch }}
-          path: /tmp/uos-build-*/failure-*
+          path: ${{ runner.temp }}/uos-build-*/failure-*
           retention-days: 90
           if-no-files-found: ignore
 
-      - name: Record image ID (${{ matrix.arch }})
+      - name: Bind image to the gate result (${{ matrix.arch }})
         id: image_id
         env:
           ARCH: ${{ matrix.arch }}
+          VERSION: ${{ steps.build.outputs.version }}
           IMAGE_REF: ${{ env.IMAGE_NAME }}:${{ steps.build.outputs.version }}-${{ matrix.arch }}
+          GATE_FILE: ${{ runner.temp }}/uos-build-${{ matrix.arch }}/gate-result-${{ matrix.arch }}.json
         run: |
-          # Metadata only: the release job maps the Trivy report to this exact image. A failure must not block the build.
-          if IMAGE_ID="$(docker image inspect --format '{{.Id}}' "$IMAGE_REF")"; then
-            echo "id=${IMAGE_ID}" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning title=Image ID unavailable (${ARCH})::the Trivy report cannot be published as a release asset"
+          # Only an image whose ID equals the one the passed gate recorded may be scanned or pushed.
+          [[ -s "$GATE_FILE" ]] || { echo "No gate result for ${ARCH}: the image was not validated" >&2; exit 1; }
+          GATE_ID="$(jq -er --arg arch "$ARCH" --arg version "$VERSION" \
+            'select(.result == "passed" and .arch == $arch and .version == $version) | .image_id' "$GATE_FILE")" \
+            || { echo "Gate result for ${ARCH} is not a pass for ${VERSION}" >&2; exit 1; }
+          IMAGE_ID="$(docker image inspect --format '{{.Id}}' "$IMAGE_REF")" \
+            || { echo "Could not read the image ID of ${IMAGE_REF}" >&2; exit 1; }
+          if [[ ! "$GATE_ID" =~ ^sha256:[0-9a-f]{64}$ || "$IMAGE_ID" != "$GATE_ID" ]]; then
+            echo "${IMAGE_REF} (${IMAGE_ID}) is not the image the gate validated (${GATE_ID})" >&2
+            exit 1
           fi
-
+          echo "id=${IMAGE_ID}" >> "$GITHUB_OUTPUT"
+          # The archive the gate verified inside the image; build-results compares it across architectures.
+          PYZ_SHA="$(jq -er '.diagnostics_pyz_sha256 | select(test("^[0-9a-f]{64}$"))' "$GATE_FILE")" \
+            || { echo "Gate result for ${ARCH} carries no valid diagnostics archive hash" >&2; exit 1; }
+          echo "pyz_sha=${PYZ_SHA}" >> "$GITHUB_OUTPUT"
       - name: Smoke test image (${{ matrix.arch }})
         env:
           IMAGE: ${{ env.IMAGE_NAME }}:${{ steps.build.outputs.version }}-${{ matrix.arch }}
@@ -250,21 +271,31 @@ jobs:
 
             echo "=== Diagnostics tool ==="
             # Version-robust on purpose: only asserts the tool is shipped and still
-            # parses. Actually running it needs a live systemd, which build.sh
-            # Phase 5 (Check 4/5) covers against the freshly built image.
+            # runs. Actually running it needs a live systemd, which build.sh
+            # Phase 5 (Check 2/3) covers against the freshly built image.
             if ! test -x /usr/local/bin/diagnostics; then
               echo "/usr/local/bin/diagnostics: MISSING or not executable" >&2
               exit 1
             fi
-            if ! command -v bash >/dev/null 2>&1; then
-              echo "bash is missing - diagnostics cannot run" >&2
+            if ! python3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)"; then
+              echo "python3 >= 3.9 is missing - diagnostics cannot run" >&2
               exit 1
             fi
-            if ! bash -n /usr/local/bin/diagnostics; then
-              echo "diagnostics has a syntax error" >&2
+            if ! diagnostics --help >/dev/null; then
+              echo "diagnostics --help does not run from the zipapp" >&2
               exit 1
             fi
-            echo "diagnostics: present and parses OK"
+            echo "diagnostics: python3 >= 3.9 present and the zipapp runs OK"
+            echo "=== Healthcheck tool ==="
+            if ! test -x /usr/local/bin/healthcheck; then
+              echo "/usr/local/bin/healthcheck: MISSING or not executable" >&2
+              exit 1
+            fi
+            if ! bash -n /usr/local/bin/healthcheck; then
+              echo "healthcheck has a syntax error" >&2
+              exit 1
+            fi
+            echo "healthcheck: present and parses OK"
 
             echo "Smoke test passed!"
           '
@@ -353,14 +384,16 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "$SUMMARY"
 
-          echo "### Trivy Scan Results (${ARCH})" >> "$GITHUB_STEP_SUMMARY"
-          if (( CRITICAL > 0 || HIGH > 0 )); then
-            echo '```' >> "$GITHUB_STEP_SUMMARY"
-            jq -r '[.Results[]?.Vulnerabilities[]? | select(.Severity == "CRITICAL" or .Severity == "HIGH")] | .[:20][] | "\(.Severity)\t\(.VulnerabilityID)\t\(.PkgName)\t\(.InstalledVersion)"' "$RESULT_FILE" >> "$GITHUB_STEP_SUMMARY"
-            echo '```' >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "$SUMMARY" >> "$GITHUB_STEP_SUMMARY"
-          fi
+          {
+            echo "### Trivy Scan Results (${ARCH})"
+            if (( CRITICAL > 0 || HIGH > 0 )); then
+              echo '```'
+              jq -r '[.Results[]?.Vulnerabilities[]? | select(.Severity == "CRITICAL" or .Severity == "HIGH")] | .[:20][] | "\(.Severity)\t\(.VulnerabilityID)\t\(.PkgName)\t\(.InstalledVersion)"' "$RESULT_FILE"
+              echo '```'
+            else
+              echo "$SUMMARY"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Trivy findings (${{ matrix.arch }})
         if: always()
@@ -385,14 +418,24 @@ jobs:
         if: github.event.inputs.push != 'false'
         env:
           IMAGE_REF: ${{ env.IMAGE_NAME }}:${{ steps.build.outputs.version }}-${{ matrix.arch }}
+          IMAGE_ID: ${{ steps.image_id.outputs.id }}
         run: |
           PUSH_LOG="$(mktemp)"
           trap 'rm -f "${PUSH_LOG}"' EXIT
+          # The tag must still be the validated image right before it leaves the runner.
+          [[ -n "$IMAGE_ID" && "$(docker image inspect --format '{{.Id}}' "$IMAGE_REF")" == "$IMAGE_ID" ]] \
+            || { echo "${IMAGE_REF} no longer matches the validated image ${IMAGE_ID}" >&2; exit 1; }
           docker push "${IMAGE_REF}" | tee "${PUSH_LOG}"
           # create-manifest pins this digest, so a concurrent push of the same arch tag cannot end up in the manifest.
           DIGEST="$(grep -oE 'digest: sha256:[0-9a-f]{64}' "${PUSH_LOG}" | tail -n 1 | cut -d' ' -f2)"
           if [[ -z "${DIGEST}" ]]; then
             echo "Could not read the pushed digest from docker push output" >&2
+            exit 1
+          fi
+          # The registry must serve exactly the validated image under that digest.
+          PUSHED_ID="$(docker buildx imagetools inspect --raw "${IMAGE_REF%:*}@${DIGEST}" | jq -r '.config.digest // empty')"
+          if [[ "$PUSHED_ID" != "$IMAGE_ID" ]]; then
+            echo "Pushed ${DIGEST} carries image ${PUSHED_ID:-<none>}, not the validated ${IMAGE_ID}" >&2
             exit 1
           fi
           echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
@@ -407,11 +450,14 @@ jobs:
           VERSION: ${{ steps.build.outputs.version }}
           DIGEST: ${{ steps.push.outputs.digest }}
           IMAGE_ID: ${{ steps.image_id.outputs.id }}
+          PYZ_SHA: ${{ steps.image_id.outputs.pyz_sha }}
+          GATE: ${{ steps.image_id.outcome == 'success' && 'passed' || '' }}
           TRIVY_STATUS: ${{ steps.trivy_summary.outputs.status }}
           TRIVY_CRITICAL: ${{ steps.trivy_summary.outputs.critical }}
           TRIVY_HIGH: ${{ steps.trivy_summary.outputs.high }}
         run: |
           jq -n --arg arch "$ARCH" --arg version "$VERSION" --arg digest "$DIGEST" --arg image_id "$IMAGE_ID" \
+            --arg gate "$GATE" --arg validated_image_id "$IMAGE_ID" --arg diagnostics_pyz_sha256 "$PYZ_SHA" \
             --arg trivy_status "$TRIVY_STATUS" --arg trivy_critical "$TRIVY_CRITICAL" --arg trivy_high "$TRIVY_HIGH" \
             '$ARGS.named' > "build-result-${ARCH}.json"
 
@@ -438,6 +484,7 @@ jobs:
       image_digest_arm64: ${{ steps.results.outputs.image_digest_arm64 }}
       image_id_amd64: ${{ steps.results.outputs.image_id_amd64 }}
       image_id_arm64: ${{ steps.results.outputs.image_id_arm64 }}
+      diagnostics_pyz_sha256: ${{ steps.results.outputs.diagnostics_pyz_sha256 }}
       trivy_status_amd64: ${{ steps.results.outputs.trivy_status_amd64 }}
       trivy_status_arm64: ${{ steps.results.outputs.trivy_status_arm64 }}
       trivy_critical_amd64: ${{ steps.results.outputs.trivy_critical_amd64 }}
@@ -502,12 +549,13 @@ jobs:
       - name: Create and push manifest
         id: manifest
         env:
-          INPUT_VERSION: ${{ github.event.inputs.version }}
           INPUT_PROMOTE_LATEST: ${{ github.event.inputs.promote_latest }}
           INPUT_DEV_IMAGE: ${{ github.event.inputs.dev_image }}
           FORCE_RETAG: ${{ github.event.inputs.force_retag }}
           AMD_DIGEST: ${{ needs.build-results.outputs.image_digest_amd64 }}
           ARM_DIGEST: ${{ needs.build-results.outputs.image_digest_arm64 }}
+          AMD_IMAGE_ID: ${{ needs.build-results.outputs.image_id_amd64 }}
+          ARM_IMAGE_ID: ${{ needs.build-results.outputs.image_id_arm64 }}
           BUILT_VERSION: ${{ needs.build-results.outputs.version }}
         run: |
           # INPUT_* are set via env (not inline expressions) to prevent shell
@@ -516,8 +564,8 @@ jobs:
           source "${GITHUB_WORKSPACE}/docker/lib/registry-version.sh"
 
           VERSION="${BUILT_VERSION}"
-          REQUESTED_VERSION="${INPUT_VERSION}"
           PROMOTE_LATEST_INPUT="${INPUT_PROMOTE_LATEST}"
+          AUTO_PROMOTE=false
           DEV_IMAGE="${INPUT_DEV_IMAGE:-false}"
           # IMAGE_NAME (env, repo-wide) is already a Docker Hub "namespace/repo"
           # path here, but run it through docker_hub_repo_path for the same
@@ -543,20 +591,28 @@ jobs:
           # Pin the digests this run pushed: the arch tags are written outside the
           # publish group, so a tag may have been overwritten by another run since.
           IMAGES=()
-          for PAIR in "amd64:${AMD_DIGEST}" "arm64:${ARM_DIGEST}"; do
-            ARCH="${PAIR%%:*}"
-            DIGEST="${PAIR#*:}"
+          for ARCH in amd64 arm64; do
+            if [[ "$ARCH" == amd64 ]]; then DIGEST="$AMD_DIGEST"; VALIDATED_ID="$AMD_IMAGE_ID"; else DIGEST="$ARM_DIGEST"; VALIDATED_ID="$ARM_IMAGE_ID"; fi
             if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
               echo "Missing or invalid ${ARCH} image digest from the build job: '${DIGEST}'" >&2
               exit 1
             fi
-            if ! docker manifest inspect "${IMAGE_NAME}@${DIGEST}" > /dev/null 2>&1; then
+            if [[ ! "$VALIDATED_ID" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "Missing ${ARCH} validated image ID from the build job: '${VALIDATED_ID}'" >&2
+              exit 1
+            fi
+            if ! RAW="$(docker buildx imagetools inspect --raw "${IMAGE_NAME}@${DIGEST}" 2>/dev/null)"; then
               echo "Pushed ${ARCH} image ${DIGEST} is not available on Hub." >&2
+              exit 1
+            fi
+            # Only the image the gate validated may enter a manifest, and so latest.
+            REGISTRY_ID="$(jq -r '.config.digest // empty' <<< "$RAW")"
+            if [[ "$REGISTRY_ID" != "$VALIDATED_ID" ]]; then
+              echo "Pushed ${ARCH} image ${DIGEST} carries ${REGISTRY_ID:-<none>}, not the validated ${VALIDATED_ID}." >&2
               exit 1
             fi
             IMAGES+=("${IMAGE_NAME}@${DIGEST}")
           done
-
           case "${PROMOTE_LATEST_INPUT:-auto}" in
             true)
               PROMOTE_LATEST=true
@@ -565,11 +621,8 @@ jobs:
               PROMOTE_LATEST=false
               ;;
             auto|"")
-              if [[ -z "$REQUESTED_VERSION" ]]; then
-                PROMOTE_LATEST=true
-              else
-                PROMOTE_LATEST=false
-              fi
+              PROMOTE_LATEST=true
+              AUTO_PROMOTE=true
               ;;
             *)
               echo "Invalid promote_latest input: ${PROMOTE_LATEST_INPUT}" >&2
@@ -591,6 +644,11 @@ jobs:
               echo "Current latest version: ${CURRENT_LATEST_VERSION}"
               if ! version_ge "$VERSION" "$CURRENT_LATEST_VERSION"; then
                 echo "Refusing to move latest backward: built ${VERSION}, current latest ${CURRENT_LATEST_VERSION}" >&2
+                PROMOTE_LATEST=false
+              elif [[ "$AUTO_PROMOTE" == "true" ]] && version_is_major_upgrade "$VERSION" "$CURRENT_LATEST_VERSION"; then
+                # A major upgrade is published as its version tag only; promote_latest=true is the review decision.
+                echo "::notice title=latest withheld::major upgrade ${CURRENT_LATEST_VERSION} -> ${VERSION}; review the build, then dispatch with promote_latest=true"
+                echo "latest stays at ${CURRENT_LATEST_VERSION}: ${VERSION} is a major upgrade (promote_latest=true required)" >> "$GITHUB_STEP_SUMMARY"
                 PROMOTE_LATEST=false
               fi
             else
@@ -666,9 +724,11 @@ jobs:
             echo "  ${IMAGE_NAME}:latest"
           fi
 
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "promote_latest=${PROMOTE_LATEST}" >> "$GITHUB_OUTPUT"
-          echo "dev_image=${DEV_IMAGE}" >> "$GITHUB_OUTPUT"
+          {
+            echo "version=${VERSION}"
+            echo "promote_latest=${PROMOTE_LATEST}"
+            echo "dev_image=${DEV_IMAGE}"
+          } >> "$GITHUB_OUTPUT"
 
   create-release:
     name: Create GitHub Release

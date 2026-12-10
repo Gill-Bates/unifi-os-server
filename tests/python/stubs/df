@@ -1,0 +1,10 @@
+#!/bin/bash
+[ -e "$DIAG_FX/df.fail" ] && exit 1
+path="${@: -1}"
+kb="$(awk -v p="$path" '$1==p{print $2}' "$DIAG_FX/df.map")"; kb="${kb:-$(cat "$DIAG_FX/df.default")}"
+if [ "$1" = "-P" ]; then
+  echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
+  echo "mock 99999999 1 $kb 1% $path"
+else
+  echo "Avail"; [ -e "$DIAG_FX/df.headeronly" ] || echo "$kb"
+fi

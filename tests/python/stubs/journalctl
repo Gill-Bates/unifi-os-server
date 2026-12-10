@@ -1,0 +1,9 @@
+#!/bin/bash
+[ -e "$DIAG_FX/journal/hang" ] && exec sleep 600
+unit=""; n=100000
+while [ $# -gt 0 ]; do
+  case "$1" in -u) unit="$2"; shift ;; -n) n="$2"; shift ;; esac; shift
+done
+if [ -n "$unit" ]; then f="$DIAG_FX/journal/unit-$unit"; [ -f "$f" ] && tail -n "$n" "$f"; exit 0; fi
+[ -e "$DIAG_FX/journal/global-fail" ] && { echo "Failed to open journal: Permission denied" >&2; exit 1; }
+tail -n "$n" "$DIAG_FX/journal/global"

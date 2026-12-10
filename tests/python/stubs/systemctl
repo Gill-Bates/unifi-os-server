@@ -1,0 +1,40 @@
+#!/bin/bash
+[ -e "$DIAG_FX/ctl/hang" ] && exec sleep 600
+[ -e "$DIAG_FX/ctl/fail" ] && { echo "Failed to connect to system bus" >&2; exit 1; }
+sub="$1"; shift; quiet=0; args=()
+if [ "$sub" = list-units ]; then
+  for f in "$DIAG_FX"/units/postgresql@*; do
+    [ -f "$f" ] || continue; case "$f" in *.cat) continue ;; esac
+    n="${f##*/}"; st="$(sed -n 's/^state=//p' "$f")"
+    printf '%s.service loaded %s running PostgreSQL Cluster\n' "$n" "$st"
+  done; exit 0
+fi
+if [ "$sub" = --failed ]; then
+  for f in "$DIAG_FX"/units/*; do
+    [ -f "$f" ] || continue; case "$f" in *.cat|*.props) continue ;; esac
+    [ "$(sed -n 's/^state=//p' "$f")" = failed ] && printf '%s.service loaded failed failed Unit\n' "${f##*/}"
+  done; exit 0
+fi
+for a in "$@"; do [ "$a" = --quiet ] && quiet=1 || args+=("$a"); done
+unit="${args[0]:-}"; unit="${unit%.service}"; f="$DIAG_FX/units/$unit"
+field() { sed -n "s/^$1=//p" "$f"; }
+case "$sub" in reset-failed|start|stop|restart) echo "$sub $*" >> "$DIAG_FX/ctl/mutations" ;; esac
+case "$sub" in
+  cat) [ -f "$f" ] || { echo "No files found for $unit.service." >&2; exit 1; }
+       [ -f "$f.cat" ] && cat "$f.cat"; true ;;
+  is-active) st=inactive; [ -f "$f" ] && st="$(field state)"
+             [ "$quiet" -eq 0 ] && echo "$st"; [ "$st" = active ] ;;
+  is-enabled) en=disabled; [ -f "$f" ] && en="$(field enabled)"; echo "$en"; [ "$en" = enabled ] ;;
+  show) props=""; prev=""; for a in "${args[@]}"; do [ "$prev" = -p ] && props="$a"; prev="$a"; done
+        case "$props" in
+          NRestarts) if [ -f "$f" ]; then field restarts; else echo 0; fi ;;
+          *) [ -f "$f" ] || exit 1
+             for p in ${props//,/ }; do
+               case "$p" in
+                 ActiveState) echo "ActiveState=$(field state)" ;;
+                 Result) r="$(field result)"; echo "Result=${r:-success}" ;;
+                 *) v="$(sed -n "s/^$p=//p" "$f.props" 2>/dev/null)"; echo "$p=$v" ;;
+               esac
+             done ;;
+        esac ;;
+esac

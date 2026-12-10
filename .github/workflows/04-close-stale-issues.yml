@@ -1,4 +1,6 @@
-name: Close stale issues
+# .github/workflows/04-close-stale-issues.yml — Close inactive issues independently of the build workflows.
+name: 04 · Close stale issues
+run-name: 04-close-stale-issues-${{ github.run_number }}
 
 on:
   schedule:

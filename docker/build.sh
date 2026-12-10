@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#
+# docker/build.sh
+# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+#
+
 # Build UniFi OS Server images by extracting the inner uosserver image from the Ubiquiti installer.
 #
 # This follows the lemker/unifi-os-server approach:
@@ -45,6 +50,21 @@ fi
 # shellcheck source=lib/registry-version.sh
 source "$REGISTRY_LIB"
 
+GATE_LIB="${SCRIPT_DIR}/lib/release-gate.sh"
+if [[ ! -r "$GATE_LIB" ]]; then
+    printf '[build] Missing required library: %s\n' "$GATE_LIB" >&2
+    exit 1
+fi
+# shellcheck source=lib/release-gate.sh
+source "$GATE_LIB"
+PYZ_LIB="${SCRIPT_DIR}/lib/diagnostics-pyz.sh"
+if [[ ! -r "$PYZ_LIB" ]]; then
+    printf '[build] Missing required library: %s\n' "$PYZ_LIB" >&2
+    exit 1
+fi
+# shellcheck source=lib/diagnostics-pyz.sh
+source "$PYZ_LIB"
+
 load_dotenv_defaults() {
     local env_file="${REPO_ROOT}/docker/build.env"
     [[ -f "$env_file" ]] || return 0
@@ -87,7 +107,7 @@ load_dotenv_defaults() {
         fi
 
         case "$key" in
-            IMAGE_NAME|PLATFORMS|PUSH|PROMOTE_LATEST|DOWNLOAD_API_URL|UNIFI_OS_URL_X64|UNIFI_OS_URL_ARM64|VERSION|BUILD_ARTIFACTS_DIR|BUILD_DATE|PRESERVE_FAILURE_CONTAINERS|SKIP_VALIDATION|EXPORT_FAILURE_FILESYSTEM|ALLOW_DEGRADED_PUBLISH)
+            IMAGE_NAME|PLATFORMS|PUSH|PROMOTE_LATEST|DOWNLOAD_API_URL|UNIFI_OS_URL_X64|UNIFI_OS_URL_ARM64|VERSION|BUILD_ARTIFACTS_DIR|BUILD_DATE|PRESERVE_FAILURE_CONTAINERS|SKIP_VALIDATION|EXPORT_FAILURE_FILESYSTEM)
                 [[ -n "${!key:-}" ]] || printf -v "$key" '%s' "$value"
                 ;;
             *)
@@ -147,9 +167,15 @@ arm64_url=""
 declare -a requested_platforms=()
 declare -a arch_image_tags=()
 declare -a arch_validation_results=()
+declare -a arch_image_digests=()
 declare -a cleanup_containers=()
+DIAGNOSTICS_PYZ_DIR=""
+DIAGNOSTICS_PYZ_SHA=""
+# Host directories mounted into validation containers, and the image used to remove them
+# (the container writes them as root, so the CI user cannot rm -rf them).
+COMPOSE_BASE_DIR=""
+COMPOSE_CLEANUP_IMAGE=""
 HOST_ARCH=""
-PUBLISHED_LATEST=false
 
 #######################################
 # LOGGING (all to stderr to not pollute stdout for return values)
@@ -183,8 +209,8 @@ fatal() {
 # Resolve BUILD_ARTIFACTS_DIR on first use and make sure it exists.
 # An unset value is minted with mktemp -d (mode 0700, unpredictable name) so a
 # local attacker cannot pre-create the path as a symlink and redirect our writes.
-# The /tmp/uos-build-* prefix is kept deliberately: the CI failure-artifact upload
-# globs on it (.github/workflows/docker-build.yml). An explicitly provided
+# CI sets BUILD_ARTIFACTS_DIR to ${RUNNER_TEMP}/uos-build-<arch>; its failure-artifact upload
+# globs on that prefix (.github/workflows/03-docker-build.yml). An explicitly provided
 # BUILD_ARTIFACTS_DIR is the caller's responsibility and is used as-is.
 ensure_artifacts_dir() {
     if [[ -z "$BUILD_ARTIFACTS_DIR" ]]; then
@@ -198,16 +224,6 @@ ensure_artifacts_dir() {
 #######################################
 # CONTAINER STATE MODEL
 #######################################
-
-# Container states we care about:
-#   running   - container is running
-#   exited    - container exited (check exit code)
-#   dead      - container is dead (docker daemon issue)
-#   removing  - container is being removed
-#   paused    - container is paused
-#   created   - container created but not started
-#   restarting - container is restarting
-#   <missing> - container does not exist
 
 get_container_state() {
     local container_name="$1"
@@ -295,6 +311,51 @@ print_container_state() {
 # FAILURE PRESERVATION
 #######################################
 
+# Gate evidence from inside the running container: listener owners, unit properties, the uid of
+# every notify unit's MainPID and the full healthcheck output. Every capture is bounded and tolerant.
+capture_gate_evidence() {
+    local container_name="$1" prefix="$2"
+    timeout 20 docker exec "$container_name" ss -tlnpeH > "${prefix}-ss-tlnpeH.txt" 2>&1 || true
+    timeout 20 docker exec "$container_name" ss -tlneH > "${prefix}-ss-tlneH.txt" 2>&1 || true
+    timeout 30 docker exec "$container_name" bash -c '
+        units=$(systemctl list-units --type=service --state=running --no-legend --plain | awk "NF {print \$1}")
+        [ -n "$units" ] || exit 0
+        systemctl show -p Id,Type,ActiveState,SubState,MainPID,StatusText -- $units
+    ' > "${prefix}-systemctl-show.txt" 2>&1 || true
+    awk -v RS= -F'\n' '
+        { type = ""; id = ""; pid = ""
+          for (i = 1; i <= NF; i++) {
+              if ($i ~ /^Id=/) id = substr($i, 4)
+              else if ($i ~ /^Type=/) type = substr($i, 6)
+              else if ($i ~ /^MainPID=/) pid = substr($i, 9)
+          }
+          if (type == "notify" && pid ~ /^[1-9][0-9]*$/) print id, pid }' \
+        "${prefix}-systemctl-show.txt" 2>/dev/null | {
+        local unit pid
+        while read -r unit pid; do
+            printf '== %s MainPID %s\n' "$unit" "$pid"
+            timeout 10 docker exec "$container_name" grep -E '^(Uid|Gid):' "/proc/${pid}/status" 2>&1 || true
+        done
+    } > "${prefix}-notify-uids.txt" 2>&1 || true
+    timeout 40 docker exec "$container_name" healthcheck > "${prefix}-healthcheck.txt" 2>&1
+    printf 'exit code: %s\n' "$?" >> "${prefix}-healthcheck.txt" || true
+}
+# Read-only PostgreSQL layout of the image: which clusters exist, who owns them, their ports and
+# which clients are connected. Settles which cluster the UniFi services use.
+capture_pg_layout() {
+    local container_name="$1" prefix="$2"
+    timeout 40 docker exec "$container_name" bash -c '
+        section() { printf "\n== %s\n" "$*"; }
+        section pg_lsclusters; pg_lsclusters 2>&1
+        section "cluster ports"; grep -HE "^[[:space:]]*port[[:space:]]*=" /etc/postgresql/*/*/postgresql.conf 2>&1
+        section "cluster dirs"; stat -c "%n %U:%G %w %y" /etc/postgresql/*/* /var/lib/postgresql/*/* 2>&1
+        section "package owner"; dpkg -S /etc/postgresql/14/main /etc/postgresql/14/apps 2>&1
+        section "enabled units and defaults"; ls -l /etc/systemd/system/*.wants/postgresql@* /etc/default/postgresql* 2>&1
+        section "established connections"; ss -tneH state established 2>&1
+        section "unit files naming postgres"; grep -rIls -e postgres -e 5432 -e 5433 /etc/systemd/system /usr/lib/systemd/system /etc/unifi-core 2>&1 | head -50
+        section "ports named in UniFi configs"; grep -rIsoE "(port|PORT)[^0-9a-zA-Z]{1,6}54[0-9]{2}" /etc/unifi-core /usr/share/unifi-core/app/config 2>&1 | head -50
+    ' > "${prefix}-postgres-layout.txt" 2>&1 || true
+}
 # Always preserve failure artifacts - this is critical for debugging
 preserve_failure() {
     local container_name="$1"
@@ -354,6 +415,8 @@ preserve_failure() {
         timeout 20 docker exec "$container_name" \
             systemctl status --no-pager --full --lines=50 unifi-core unifi nginx mongodb unifi-mongodb \
             > "${prefix}-systemd-status.txt" 2>&1 || true
+        capture_gate_evidence "$container_name" "$prefix"
+        capture_pg_layout "$container_name" "$prefix"
         timeout 30 docker exec "$container_name" \
             journalctl --no-pager --lines=500 --priority=warning --output=short-iso \
             > "${prefix}-journal.txt" 2>&1 || true
@@ -476,6 +539,8 @@ cleanup() {
         done
     fi
 
+    remove_compose_dirs
+
     exit "$exit_code"
 }
 
@@ -544,44 +609,6 @@ resolve_promote_latest_intent() {
             fatal "Invalid PROMOTE_LATEST: $PROMOTE_LATEST (expected: auto, true, false)"
             ;;
     esac
-
-    printf '%s\n' "$promote"
-}
-
-resolve_promote_latest() {
-    local promote current_latest status repo token
-
-    promote="$(resolve_promote_latest_intent)" || exit 1
-
-    if [[ "$promote" == "true" ]]; then
-        if ! repo="$(docker_hub_repo_path "$IMAGE_NAME")"; then
-            fatal "Cannot verify latest version for non-Docker-Hub IMAGE_NAME (${IMAGE_NAME}); set PROMOTE_LATEST=false"
-        fi
-        if ! token="$(fetch_docker_hub_token "$repo")"; then
-            fatal "Could not obtain Docker Hub pull token for ${repo}; refusing latest promotion"
-        fi
-
-        if current_latest="$(fetch_current_latest_version "$repo" "$token")"; then
-            log "Current latest version: ${current_latest}"
-            if ! version_ge "$VERSION" "$current_latest"; then
-                warn "Refusing to move latest backward: built ${VERSION}, current latest ${current_latest}"
-                promote=false
-            fi
-        else
-            status=$?
-            case "$status" in
-                2)
-                    log "No current latest manifest found; latest promotion is allowed"
-                    ;;
-                3)
-                    fatal "Published latest has an unusable version label; refusing latest promotion"
-                    ;;
-                *)
-                    fatal "Current latest version could not be resolved; refusing latest promotion"
-                    ;;
-            esac
-        fi
-    fi
 
     printf '%s\n' "$promote"
 }
@@ -1129,6 +1156,7 @@ build_runtime_image() {
         --build-arg "UOSSERVER_IMAGE=${uosserver_tag}" \
         --build-arg "APP_VERSION=${VERSION}" \
         --build-arg "BUILD_DATE=${BUILD_DATE}" \
+        --build-context "diagnostics-pyz=${DIAGNOSTICS_PYZ_DIR}" \
         "$REPO_ROOT" >&2; then
         fatal "Failed to build runtime image"
     fi
@@ -1152,13 +1180,9 @@ tag_local_aliases() {
     local version_tag="${IMAGE_NAME}:${VERSION}"
     docker tag "$source_tag" "$version_tag" || fatal "Failed to tag $source_tag as $version_tag"
 
-    # A local build must not depend on registry state; only a push checks Docker Hub.
+    # Local alias only: build.sh never pushes latest, so no registry lookup is needed here.
     local promote_latest
-    if [[ "$PUSH" == "true" ]]; then
-        promote_latest="$(resolve_promote_latest)" || exit 1
-    else
-        promote_latest="$(resolve_promote_latest_intent)" || exit 1
-    fi
+    promote_latest="$(resolve_promote_latest_intent)" || exit 1
     if [[ "$promote_latest" == "true" ]]; then
         local latest_tag="${IMAGE_NAME}:latest"
         docker tag "$source_tag" "$latest_tag" || fatal "Failed to tag $source_tag as $latest_tag"
@@ -1172,38 +1196,236 @@ tag_local_aliases() {
 # PHASE 5: VALIDATE RUNTIME IMAGE
 #######################################
 
-# Probe one critical service inside the validation container.
-# Defined at top level so it is not re-declared on every polling iteration.
-# The postgresql@* glob resolves to whichever major version is installed
-# (PG 14 → 15/16); the resolved unit name is echoed so the caller can log it.
-# Same rule as diagnostics.sh: when UniFi's own unifi-mongodb unit exists it must run
-# (6.0.24 masks mongodb.service); otherwise the legacy mongodb unit is checked.
-resolve_mongodb_unit() {
-    local container_name="$1" svc="$2"
-    if [[ "$svc" == "mongodb" ]] && timeout 15 docker exec "$container_name" \
-        systemctl cat unifi-mongodb.service >/dev/null 2>&1; then
-        svc="unifi-mongodb"
-    fi
-    printf '%s\n' "$svc"
+# Poll the release gate until it opens or the wall-clock deadline passes. The gate combines the
+# in-container `healthcheck` with probes from the host and names no UniFi unit, port or cluster.
+# Any check that is not OK, UNKNOWN included, keeps it closed.
+wait_for_gate() {
+    local container_name="$1" arch="$2" phase="$3" timeout_s="$4"
+    local started=$SECONDS
+    local deadline=$(( SECONDS + timeout_s ))
+    local interval=2 next_progress=$(( SECONDS + 30 ))
+    local state hc_out hc_rc hc_summary ip checks decision entry id detail
+    local -a results
+
+    while true; do
+        state=$(get_container_state "$container_name")
+        if [[ "$state" != "running" ]]; then
+            error "Container exited during validation (${phase})"
+            print_container_state "$container_name"
+            preserve_failure "$container_name" "$arch" "validation" "Container exited (${phase}): $state"
+            fatal "Validation failed: container exited (${phase})"
+        fi
+
+        hc_rc=0
+        hc_out=$(timeout 30 docker exec "$container_name" healthcheck 2>&1) || hc_rc=$?
+        hc_summary="$(gate_healthcheck_summary "$hc_rc" "$hc_out")"
+        ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$container_name" 2>/dev/null || true)
+        checks="${hc_out}"$'\n'"$(gate_host_probes "$ip")"
+        mapfile -t results < <(gate_parse_checks "$checks" "${GATE_CONTAINER_IDS[@]}" "${GATE_HOST_IDS[@]}")
+        results+=("${GATE_SUMMARY_ID}=${hc_summary%% *}")
+
+        if decision=$(gate_decide "${results[@]}"); then
+            log "  ✓ Release gate open (${phase}, $(( SECONDS - started ))s)"
+            return 0
+        fi
+
+        if (( SECONDS >= deadline )); then
+            for entry in "${results[@]}"; do
+                [[ "${entry#*=}" == "OK" ]] && continue
+                id="${entry%%=*}"
+                detail="$(gate_detail "$checks" "$id")"
+                [[ "$id" == "$GATE_SUMMARY_ID" ]] && detail="${hc_summary#* }"
+                warn "  ✗ ${id}: ${entry#*=} — ${detail:-no result}"
+            done
+            printf '%s\n' "$hc_out" >&2
+            preserve_failure "$container_name" "$arch" "validation" "Release gate closed (${phase}): ${decision#CLOSED }"
+            fatal "Validation failed: release gate closed after ${timeout_s}s (${phase}): ${decision#CLOSED }"
+        fi
+
+        sleep "$interval"
+        interval=$(( interval * 2 ))
+        (( interval > 30 )) && interval=30
+    done
 }
 
-probe_critical_service() {
-    local container_name="$1"
-    local svc="$2"
-    local unit
+# Mirrors docker-compose.yaml: the volume targets (minus the cgroup mount) and the tmpfs set.
+# tests/release-gate-regression.sh fails when either list drifts from the compose file.
+COMPOSE_VOLUME_TARGETS=(
+    /persistent
+    /var/log
+    /data
+    /srv
+    /var/lib/unifi
+    /var/lib/postgresql
+    /var/lib/mongodb
+    /etc/rabbitmq/ssl
+)
+COMPOSE_TMPFS=(
+    "/run:exec"
+    "/run/lock"
+    "/tmp:exec"
+    "/var/opt/unifi/tmp:size=64m"
+)
+# RFC 5737 documentation address: exercises the system_ip persistence without a real host IP.
+VALIDATION_SYSTEM_IP="192.0.2.10"
 
-    if [[ "$svc" == "postgresql@*" ]]; then
-        unit=$(timeout 15 docker exec "$container_name" \
-            systemctl list-units --type=service --state=active --no-legend 'postgresql@*' \
-            2>/dev/null | awk '{print $1; exit}' || true)
-        [[ -n "$unit" ]] || return 1
-        printf '%s\n' "$unit"
-        return 0
+# Host directory name for a container path, e.g. /var/lib/unifi -> var-lib-unifi.
+compose_dir_name() {
+    local target="${1#/}"
+    printf '%s' "${target//\//-}"
+}
+
+# Remove the root-owned mount directories through the image, then the base directory.
+remove_compose_dirs() {
+    [[ -n "$COMPOSE_BASE_DIR" && -d "$COMPOSE_BASE_DIR" ]] || return 0
+    if [[ -n "$COMPOSE_CLEANUP_IMAGE" ]]; then
+        timeout 120 docker run --rm --entrypoint /bin/sh \
+            -v "${COMPOSE_BASE_DIR}:/cleanup" "$COMPOSE_CLEANUP_IMAGE" \
+            -c 'rm -rf /cleanup/* /cleanup/.[!.]*' >/dev/null 2>&1 \
+            || warn "  Could not remove validation mount directories via the image"
     fi
+    rm -rf "$COMPOSE_BASE_DIR" 2>/dev/null \
+        || warn "  Could not remove $COMPOSE_BASE_DIR"
+    COMPOSE_BASE_DIR=""
+}
 
-    svc="$(resolve_mongodb_unit "$container_name" "$svc")"
-    timeout 15 docker exec "$container_name" systemctl is-active "$svc" >/dev/null 2>&1 || return 1
-    printf '%s\n' "$svc"
+# Start a validation container with the compose mounts. The same arguments serve the first
+# container and the recreated one, so only the container itself is new.
+# Note: --privileged is NOT used for runtime. NET_RAW/NET_ADMIN are the assumed minimal
+# capabilities; the verified hard requirement is the rw /sys/fs/cgroup mount.
+# No no-new-privileges, as in docker-compose.yaml: ulp-go and the UniFi Network app elevate
+# through setuid sudo (e.g. to start mongod), which that flag blocks.
+run_validation_container() {
+    local container_name="$1" arch="$2" image_tag="$3"
+    local -a args=(
+        -d
+        --name "$container_name"
+        --platform "linux/${arch}"
+        --cgroupns=host
+        --cap-add NET_RAW
+        --cap-add NET_ADMIN
+        --stop-signal SIGRTMIN+3
+        -e "UOS_SYSTEM_IP=${VALIDATION_SYSTEM_IP}"
+        -v /sys/fs/cgroup:/sys/fs/cgroup:rw
+    )
+    local target
+    for target in "${COMPOSE_TMPFS[@]}"; do
+        args+=(--tmpfs "$target")
+    done
+    for target in "${COMPOSE_VOLUME_TARGETS[@]}"; do
+        args+=(-v "${COMPOSE_BASE_DIR}/$(compose_dir_name "$target"):${target}")
+    done
+
+    cleanup_containers+=("$container_name")
+    docker run "${args[@]}" "$image_tag" >/dev/null \
+        || fatal "Validation failed: could not start container $container_name"
+
+    # Wait for container to be running
+    sleep 2
+    local state
+    state=$(get_container_state "$container_name")
+    if [[ "$state" != "running" ]]; then
+        error "Validation container failed to start"
+        print_container_state "$container_name"
+        preserve_failure "$container_name" "$arch" "validation" "Container not running: $state"
+        fatal "Validation failed: container state is '$state'"
+    fi
+}
+
+# Read-only fact from the container; empty output when the command fails.
+# Read this boot's shutdown evidence inside the container: the journal, plus PostgreSQL server log
+# lines written since PID 1 started. Prints it; fails when the evidence cannot be read.
+collect_shutdown_evidence() {
+    local container_name="$1"
+    timeout 60 docker exec "$container_name" bash -c '
+        set -o pipefail
+        journalctl -b --no-pager -q 2>&1 | tail -n 50000 || exit 1
+        boot="$(date -d "$(ps -o lstart= -p 1)" "+%F %T")" || exit 1
+        [[ -n "$boot" ]] || exit 1
+        for f in /var/log/postgresql/postgresql-*.log; do
+            [[ -r "$f" ]] || continue
+            awk -v b="$boot" '"'"'$1 ~ /^[0-9]{4}-/ && ($1 " " $2) >= b'"'"' "$f" || exit 1
+        done
+    ' 2>/dev/null
+}
+# A stop that systemd could not finish within the grace leaves an unclean MongoDB or PostgreSQL
+# shutdown behind, so a marker in this boot's evidence fails the release. Unreadable evidence closes.
+verify_clean_shutdown() {
+    local container_name="$1" arch="$2" phase="$3" evidence marker
+    if ! evidence="$(collect_shutdown_evidence "$container_name")"; then
+        warn "  Could not read the shutdown evidence (${phase})"
+        preserve_failure "$container_name" "$arch" "validation" "shutdown evidence unreadable (${phase})"
+        fatal "Validation failed: could not read the journal and PostgreSQL logs to prove a clean stop (${phase})"
+    fi
+    marker="$(gate_unclean_shutdown "$evidence")"
+    if [[ -n "$marker" ]]; then
+        printf '%s\n' "$evidence" | grep -F -- "$marker" | head -5 >&2
+        preserve_failure "$container_name" "$arch" "validation" "unclean shutdown (${phase}): ${marker}"
+        fatal "Validation failed: the previous stop was not clean (${phase}): '${marker}' (data-safety failure)"
+    fi
+    log "  ✓ Clean stop proven: no unclean-shutdown marker in this boot (${phase})"
+}
+validation_exec() {
+    local container_name="$1"; shift
+    timeout 30 docker exec "$container_name" "$@" 2>/dev/null || true
+}
+
+# Non-gating evidence for the PostgreSQL cluster choice: running instances, cluster config and
+# lock files. Output only; no database is queried and the gate is not influenced.
+log_postgres_evidence() {
+    local container_name="$1" lock
+    log "PostgreSQL evidence (non-gating):"
+    log "  units: $(validation_exec "$container_name" systemctl list-units 'postgresql@*' --all --no-legend --plain | tr '\n' ';')"
+    log "  /etc/default/postgresql: $(validation_exec "$container_name" ls /etc/default/postgresql | tr '\n' ' ')"
+    log "  data dirs: $(validation_exec "$container_name" find /var/lib/postgresql -maxdepth 2 -name PG_VERSION | tr '\n' ' ')"
+    for lock in $(validation_exec "$container_name" find /var/run/postgresql /run/postgresql -maxdepth 1 -name '.s.PGSQL.*.lock'); do
+        log "  lock ${lock}: $(validation_exec "$container_name" sed -n '1,5p' "$lock" | tr '\n' ' ')"
+    done
+}
+
+# Evidence that must survive a recreate: files the image owns, test markers in mounted paths
+# and the database data directories detected as active at runtime. Nothing is written into UniFi
+# databases or their data directories; entrypoint log wording does not gate.
+PERSISTENCE_MARKER_PATHS=(/persistent/.uos-ci-persistence-marker /data/.uos-ci-persistence-marker)
+
+detect_active_data_dirs() {
+    timeout 60 docker exec "$1" bash -c "$(declare -f gate_detect_data_dirs); gate_detect_data_dirs" 2>/dev/null || true
+}
+
+# collect_persistence_evidence <container> <marker-path>...: evidence lines for gate_persistence_mismatch.
+collect_persistence_evidence() {
+    local container_name="$1" path dir engine
+    shift
+    printf 'uuid=%s\n' "$(validation_exec "$container_name" cat /data/uos_uuid)"
+    printf 'system_ip=%s\n' "$(validation_exec "$container_name" grep -m1 '^system_ip=' /var/lib/unifi/system.properties)"
+    for path in "$@"; do
+        printf 'marker:%s=%s\n' "$path" "$(validation_exec "$container_name" cat "$path")"
+    done
+    while IFS= read -r dir; do
+        case "$dir" in
+            "") ;;
+            "server "*) read -r _ engine _ dir <<<"$dir"; printf 'server=%s %s\n' "$engine" "$dir" ;;
+            *) printf 'datadir=%s\n' "$dir" ;;
+        esac
+    done < <(detect_active_data_dirs "$container_name")
+}
+
+# record_persistence_evidence <container> <token>: writes the test markers, one in /persistent, /data
+# and the mount root of every active data directory, then prints the evidence.
+record_persistence_evidence() {
+    local container_name="$1" token="$2" line root path
+    local -a markers=("${PERSISTENCE_MARKER_PATHS[@]}")
+    while IFS= read -r line; do
+        [[ -n "$line" && "$line" != "server "* ]] || continue
+        root="$(gate_mount_root "${line#* }" "${COMPOSE_VOLUME_TARGETS[@]}")"
+        [[ -n "$root" ]] && markers+=("${root}/.uos-ci-persistence-marker")
+    done < <(detect_active_data_dirs "$container_name")
+    mapfile -t markers < <(printf '%s\n' "${markers[@]}" | sort -u)
+    for path in "${markers[@]}"; do
+        timeout 30 docker exec "$container_name" /bin/sh -c "printf '%s\\n' '${token}' > '${path}'" \
+            || return 1
+    done
+    collect_persistence_evidence "$container_name" "${markers[@]}"
 }
 
 validate_runtime_image() {
@@ -1211,273 +1433,82 @@ validate_runtime_image() {
     local image_tag="$2"
     local __out="$3"
     local container_name="uos-validate-${arch}-$$"
-    local validation_state="passed"
+    local gate_timeout=480
+    # Same grace as stop_grace_period in docker-compose.yaml and --stop-timeout in the Unraid template.
+    local validation_stop_timeout=120 validation_stop_outer=150
 
     log "Phase 5: Validating runtime image"
     log "  Image: $image_tag"
     log "  Container: $container_name"
 
-    cleanup_containers+=("$container_name")
-
-    # Start container
-    # Note: --privileged is NOT used for runtime.
-    # NET_RAW/NET_ADMIN are the currently assumed minimal capabilities for ICMP,
-    # network interface configuration, and iptables-related operations.
-    # The verified hard startup requirement is the rw /sys/fs/cgroup mount.
-    # A real capability-minimization regression test is still future work.
-    # No no-new-privileges, as in docker-compose.yaml: ulp-go and the UniFi Network app
-    # elevate through setuid sudo (e.g. to start mongod), which that flag blocks.
-    docker run -d \
-        --name "$container_name" \
-        --platform "linux/${arch}" \
-        --cgroupns=host \
-        --cap-add NET_RAW \
-        --cap-add NET_ADMIN \
-        --tmpfs /run:exec \
-        --tmpfs /run/lock \
-        --tmpfs /tmp:exec \
-        -v /sys/fs/cgroup:/sys/fs/cgroup:rw \
-        "$image_tag" >/dev/null
-
-    # Wait for container to be running
-    sleep 2
-
-    local state
-    state=$(get_container_state "$container_name")
-
-    if [[ "$state" != "running" ]]; then
-        error "Validation container failed to start"
-        print_container_state "$container_name"
-        preserve_failure "$container_name" "$arch" "validation" "Container not running: $state"
-        fatal "Validation failed: container state is '$state'"
-    fi
-
-    # --- Check 1: Wait for systemd ---
-    # Poll with exponential backoff: start at 2s, double each iteration up to a
-    # 30s cap. This polls aggressively early (when systemd reaches 'running'
-    # fastest) and backs off if the boot is slow (JVM start, first-boot DB init).
-    # Hard ceiling: 300s (5 min) — enough for the heaviest first-boot scenario.
-    #
-    # The ceiling is measured against $SECONDS (true wall clock), not against the
-    # sum of the sleeps: every iteration also spends up to 10s inside `timeout 10
-    # docker exec`, so accumulating only the sleep intervals would let a nominal
-    # 300s budget quietly run ~430s when the container is unresponsive.
-    log "Check 1/5: Waiting for systemd..."
-    local systemd_timeout=300
-    local systemd_started=$SECONDS
-    local systemd_deadline=$(( SECONDS + systemd_timeout ))
-    local sleep_interval=2
-    local sleep_max=30
-    local systemd_state=""
-
-    while (( SECONDS < systemd_deadline )); do
-        # systemctl is-system-running exits non-zero for any state other than
-        # "running" (e.g. "starting" = exit 1, "degraded" = exit 1).
-        # Using || echo "unknown" would silently replace the real state with
-        # "unknown" whenever systemd has not fully started yet, causing the
-        # loop to never match "starting|initializing" and always fall through
-        # to the container-exit check. Capture stdout and stderr separately so
-        # the real state word is always preserved.
-        systemd_state=$(timeout 10 docker exec "$container_name" systemctl is-system-running 2>/dev/null; true)
-        systemd_state="${systemd_state:-unknown}"
-
-        case "$systemd_state" in
-            running|degraded)
-                log "  systemd ready: $systemd_state ($(( SECONDS - systemd_started ))s)"
-                break
-                ;;
-            starting|initializing)
-                ;;
-            *)
-                state=$(get_container_state "$container_name")
-                if [[ "$state" != "running" ]]; then
-                    error "Container exited during validation"
-                    print_container_state "$container_name"
-                    preserve_failure "$container_name" "$arch" "validation" "Container exited: $state"
-                    fatal "Validation failed: container exited"
-                fi
-                ;;
-        esac
-
-        sleep "$sleep_interval"
-        # Double the interval, cap at sleep_max
-        sleep_interval=$(( sleep_interval * 2 ))
-        (( sleep_interval > sleep_max )) && sleep_interval=$sleep_max
+    ensure_artifacts_dir
+    COMPOSE_BASE_DIR="$(mktemp -d /tmp/uos-compose-XXXXXXXX)" \
+        || fatal "Could not create the validation mount directory"
+    COMPOSE_CLEANUP_IMAGE="$image_tag"
+    local target
+    for target in "${COMPOSE_VOLUME_TARGETS[@]}"; do
+        mkdir -p "${COMPOSE_BASE_DIR}/$(compose_dir_name "$target")"
     done
 
-    if [[ "$systemd_state" != "running" && "$systemd_state" != "degraded" ]]; then
-        warn "  systemd did not reach running state within ${systemd_timeout}s (state: $systemd_state)"
-        validation_state="degraded"
+    run_validation_container "$container_name" "$arch" "$image_tag"
+
+    # --- Check 1: Release gate after first boot ---
+    # Functional readiness only: systemd running, web UI over HTTPS, UniFi Network ready,
+    # inform port, Network API port. No unit, cluster, database or MongoDB port is named, so
+    # an upstream rename cannot block a release, while an unknown result always does.
+    log "Check 1/4: Release gate (first boot)..."
+    wait_for_gate "$container_name" "$arch" "initial" "$gate_timeout"
+    log_postgres_evidence "$container_name"
+
+    # --- Check 2: Diagnostics tool ---
+    # diagnostics ships in the image as one zipapp. Only a technical error blocks (no python3
+    # >= 3.9, a broken archive, a crash, missing tools, no summary, unparsable count, exit 70);
+    # its findings track Ubiquiti internals and never do.
+    log "Check 2/4: Diagnostics tool..."
+    local diag_output="" diag_rc=0 diag_class py_version py_sha help_output
+    py_version="$(validation_exec "$container_name" python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
+    if ! gate_python_version_ok "$py_version"; then
+        preserve_failure "$container_name" "$arch" "validation" "python3 >= 3.9 missing in the image (found '${py_version}')"
+        fatal "Validation failed: python3 >= 3.9 is required in the image for diagnostics (found '${py_version:-none}')"
     fi
-
-    # --- Check 2: Verify critical services ---
-    # These services are expected in a healthy UniFi OS installation.
-    # postgresql is matched by glob to survive a major-version bump (PG 14 → 15/16).
-    #
-    # Poll with exponential backoff rather than probing once. unifi-core starts a
-    # JVM and waits for DB migrations, so it routinely lags behind the rest of the
-    # boot — the very lag Check 3 below already tolerates for its ports 8443/8080.
-    # A single immediate probe here fails the build whenever Check 1 times out with
-    # systemd still in 'starting' (which is itself usually *caused* by unifi-core
-    # not having settled yet), even though the service comes up moments later.
-    log "Check 2/5: Verifying critical services..."
-    local service_timeout=180
-    local -a pending_services=("unifi-core" "unifi" "nginx" "mongodb" "rabbitmq-server" "postgresql@*")
-    local s_started=$SECONDS
-    local s_elapsed=0
-    local s_interval=2
-    local resolved_unit
-
-    while true; do
-        s_elapsed=$(( SECONDS - s_started ))
-        local -a still_pending=()
-        for svc in "${pending_services[@]}"; do
-            if resolved_unit=$(probe_critical_service "$container_name" "$svc"); then
-                log "  ✓ $resolved_unit is active (${s_elapsed}s)"
-            else
-                still_pending+=("$svc")
-            fi
-        done
-        pending_services=("${still_pending[@]}")
-
-        (( ${#pending_services[@]} == 0 )) && break
-        (( SECONDS - s_started >= service_timeout )) && break
-
-        sleep "$s_interval"
-        s_interval=$(( s_interval * 2 ))
-        (( s_interval > 30 )) && s_interval=30
-    done
-
-    if (( ${#pending_services[@]} > 0 )); then
-        for svc in "${pending_services[@]}"; do
-            # Report the actual unit state: "failed" and "activating" call for very
-            # different responses, and the bare "not active" hides which one it is.
-            local svc_state
-            svc="$(resolve_mongodb_unit "$container_name" "$svc")"
-            svc_state=$(timeout 15 docker exec "$container_name" \
-                systemctl is-active "$svc" 2>/dev/null; true)
-            warn "  ✗ $svc is not active (state: ${svc_state:-unknown}, after ${service_timeout}s)"
-        done
-        preserve_failure "$container_name" "$arch" "validation" "Critical service check failed"
-        fatal "Validation failed: one or more critical services are inactive"
+    log "  ✓ python3 ${py_version} present"
+    py_sha="$(validation_exec "$container_name" python3 -c 'import hashlib; print(hashlib.sha256(open("/usr/local/bin/diagnostics", "rb").read()).hexdigest())')"
+    if [[ "$py_sha" != "$DIAGNOSTICS_PYZ_SHA" ]]; then
+        preserve_failure "$container_name" "$arch" "validation" "diagnostics archive differs from the one built by build.sh"
+        fatal "Validation failed: /usr/local/bin/diagnostics (${py_sha:-unreadable}) is not the archive built for this run (${DIAGNOSTICS_PYZ_SHA})"
     fi
-
-    # --- Check 3: Verify listening ports ---
-    # unifi-core (8443/8080) can lag behind systemd-ready by a minute or more
-    # on first boot while the JVM initialises and waits for DB migrations.
-    # Poll each port independently with exponential backoff so a fast start
-    # (e.g. warm volume) exits quickly, while a slow start gets enough time.
-    log "Check 3/5: Verifying listening ports..."
-    # MongoDB's port is not pinned: it is internal, its unit is already gated in check 2,
-    # and the port differs between UniFi releases; the listener is logged below instead.
-    local expected_ports=("443" "8443" "8080")
-    local ports_ok=true
-    local port_timeout=180  # per-port ceiling
-
-    for port in "${expected_ports[@]}"; do
-        local p_started=$SECONDS
-        local p_deadline=$(( SECONDS + port_timeout ))
-        local p_interval=2
-        local p_ready=false
-        while (( SECONDS < p_deadline )); do
-            if timeout 15 docker exec "$container_name" ss -tlnp 2>/dev/null | grep -q ":${port} "; then
-                log "  ✓ Port $port is listening ($(( SECONDS - p_started ))s)"
-                p_ready=true
-                break
-            fi
-            sleep "$p_interval"
-            p_interval=$(( p_interval * 2 ))
-            (( p_interval > 30 )) && p_interval=30
-        done
-        if [[ "$p_ready" != "true" ]]; then
-            warn "  ✗ Port $port is not listening (after ${port_timeout}s)"
-            ports_ok=false
-        fi
-    done
-
-    local mongo_ports
-    mongo_ports=$(timeout 15 docker exec "$container_name" ss -tlnp 2>/dev/null \
-        | awk '/mongod/ {print $4}' | paste -sd' ' -; true)
-    log "  MongoDB listening on: ${mongo_ports:-none found}"
-
-    if [[ "$ports_ok" != "true" ]]; then
-        preserve_failure "$container_name" "$arch" "validation" "Expected port check failed"
-        fatal "Validation failed: one or more expected ports are not listening"
-    fi
-
-    # --- Check 4: Diagnostics tool ---
-    # `diagnostics` ships inside the image and is the first thing the README tells
-    # users to run, but it hardcodes assumptions about the UniFi OS layout: unit
-    # names, /usr/lib/postgresql/<major>/bin, the required-mount list, and a
-    # preflight that exits 2 when a tool it needs (runuser, ss, journalctl, …) is
-    # absent from the base image. An upstream version bump can invalidate any of
-    # those, so exercise the tool here instead of learning about it from a bug report.
-    #
-    # Deliberately version-agnostic — this must not need editing per UniFi release.
-    # We assert only what is true of *every* healthy release:
-    #   * the tool exists and runs to completion (summary banner reached)
-    #   * its preflight finds every tool it needs (exit != 2)
-    #   * it terminates normally (exit 0 or 1, not a crash/timeout)
-    # Release-specific details (PostgreSQL major, database list, paths, warning count) are not
-    # pinned. The failure count is checked below: any failure means the image is broken.
-    log "Check 4/5: Diagnostics tool..."
-    local diag_output=""
-    local diag_rc=0
-
+    help_output="$(timeout 30 docker exec "$container_name" diagnostics --help 2>&1)" || {
+        printf '%s\n' "$help_output" >&2
+        preserve_failure "$container_name" "$arch" "validation" "diagnostics --help failed"
+        fatal "Validation failed: diagnostics --help does not run from the archive"
+    }
+    [[ "$help_output" == usage:* ]] || {
+        printf '%s\n' "$help_output" >&2
+        preserve_failure "$container_name" "$arch" "validation" "diagnostics --help printed no usage"
+        fatal "Validation failed: diagnostics --help printed no usage text"
+    }
+    log "  ✓ diagnostics --help runs from the archive (sha256 ${py_sha:0:12})"
     diag_output=$(timeout 120 docker exec "$container_name" diagnostics 2>&1) || diag_rc=$?
+    diag_class="$(gate_classify_diagnostics "$diag_rc" "$diag_output")"
 
-    if (( diag_rc == 2 )); then
+    if [[ "$diag_class" != ok\ * ]]; then
         printf '%s\n' "$diag_output" >&2
-        preserve_failure "$container_name" "$arch" "validation" "diagnostics preflight failed: missing tools"
-        fatal "Validation failed: diagnostics is missing required tools in this image"
+        preserve_failure "$container_name" "$arch" "validation" "diagnostics technical error: ${diag_class#error }"
+        fatal "Validation failed: diagnostics technical error (${diag_class#error })"
     fi
 
-    if (( diag_rc != 0 && diag_rc != 1 )); then
-        printf '%s\n' "$diag_output" >&2
-        preserve_failure "$container_name" "$arch" "validation" "diagnostics exited with $diag_rc"
-        fatal "Validation failed: diagnostics did not run cleanly (exit $diag_rc)"
-    fi
-
-    # Reaching the summary banner proves the script ran end-to-end rather than
-    # dying midway (unbound variable under set -u, syntax error, a hung probe).
-    if ! grep -qE 'Failures[[:space:]]*:' <<<"$diag_output"; then
-        printf '%s\n' "$diag_output" >&2
-        preserve_failure "$container_name" "$arch" "validation" "diagnostics did not reach its summary"
-        fatal "Validation failed: diagnostics did not complete (no summary section)"
-    fi
-
-    # Exit 1 is ambiguous by design — the tool returns it both for "warnings only"
-    # and for hard failures. Read the counts out of the summary instead:
-    #
-    #   warnings are environmental here and must be tolerated. The validation
-    #   container has no bind mounts and no UOS_SYSTEM_IP, so unmounted volume
-    #   paths and a missing system_ip are expected and say nothing about the image.
-    #
-    #   failures are not. Every failing check in the tool means the image itself is
-    #   broken: a missing or failed unit, an uninitialised database, a port that is
-    #   not listening, or an unresolvable console model.
     local diag_failures diag_warnings
-    diag_failures=$(sed -nE 's/.*Failures[[:space:]]*:[[:space:]]*([0-9]+).*/\1/p' <<<"$diag_output" | head -1)
-    diag_warnings=$(sed -nE 's/.*Warnings[[:space:]]*:[[:space:]]*([0-9]+).*/\1/p' <<<"$diag_output" | head -1)
-
-    if [[ ! "$diag_failures" =~ ^[0-9]+$ ]]; then
-        printf '%s\n' "$diag_output" >&2
-        preserve_failure "$container_name" "$arch" "validation" "diagnostics summary not parsable"
-        fatal "Validation failed: could not read the failure count from the diagnostics summary"
-    fi
-
+    read -r _ diag_failures diag_warnings <<<"$diag_class"
+    printf '%s\n' "$diag_output" >&2
     if (( diag_failures > 0 )); then
-        printf '%s\n' "$diag_output" >&2
-        preserve_failure "$container_name" "$arch" "validation" "diagnostics reported ${diag_failures} failure(s)"
-        fatal "Validation failed: diagnostics reported ${diag_failures} failure(s) in the built image"
+        warn "diagnostics reported ${diag_failures} finding(s); not gating the release"
     fi
+    log "  ✓ diagnostics ran end-to-end (${diag_failures} failure(s), ${diag_warnings} warning(s))"
 
-    log "  ✓ diagnostics ran end-to-end (0 failures, ${diag_warnings:-?} warning(s))"
-
-    # --- Check 5: Restart test ---
-    # Verify container survives a stop/start cycle (proves persistent state)
-    log "Check 5/5: Restart test..."
-    if ! timeout 60 docker stop -t 30 "$container_name" >/dev/null 2>&1; then
+    # --- Check 3: Restart test ---
+    # The gate must open again after a stop/start cycle (proves persistent state).
+    log "Check 3/4: Restart test..."
+    if ! timeout "$validation_stop_outer" docker stop -t "$validation_stop_timeout" "$container_name" >/dev/null 2>&1; then
         preserve_failure "$container_name" "$arch" "validation" "docker stop failed during restart test"
         fatal "Validation failed: could not stop container for restart test"
     fi
@@ -1488,69 +1519,63 @@ validate_runtime_image() {
     fi
     sleep 10  # Give systemd time to reinitialize
 
-    state=$(get_container_state "$container_name")
-    if [[ "$state" != "running" ]]; then
-        error "  Container failed to restart"
-        preserve_failure "$container_name" "$arch" "validation" "Restart failed: $state"
-        fatal "Validation failed: container did not survive restart"
+    wait_for_gate "$container_name" "$arch" "after-restart" "$gate_timeout"
+    verify_clean_shutdown "$container_name" "$arch" "after-restart"
+
+    # --- Check 4: Persistence across container recreate ---
+    # Like `docker compose up -d` after the image was pulled: the container is removed and a
+    # NEW one starts on the same mounts. The state must survive and the gate must open again.
+    log "Check 4/4: Persistence across container recreate..."
+    local token evidence_before evidence_after mismatch
+    local -a markers
+    token="uos-ci-$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')"
+    evidence_before=$(record_persistence_evidence "$container_name" "$token") \
+        || fatal "Validation failed: could not write the persistence marker"
+
+    if ! timeout "$validation_stop_outer" docker stop -t "$validation_stop_timeout" "$container_name" >/dev/null 2>&1; then
+        preserve_failure "$container_name" "$arch" "validation" "docker stop failed before recreate"
+        fatal "Validation failed: could not stop container for recreate test"
     fi
+    timeout 30 docker rm "$container_name" >/dev/null 2>&1 \
+        || fatal "Validation failed: could not remove container for recreate test"
+    remove_from_cleanup "$container_name"
 
-    # Wait for systemd after restart. This is intentionally non-fatal:
-    # complex systemd appliance containers can need a long recovery window after
-    # docker stop/start, while the initial boot/service/port validation above is
-    # the authoritative image health check.
-    local restart_timeout=180
-    local restart_deadline=$(( SECONDS + restart_timeout ))
-    systemd_state="unknown"
+    container_name="uos-validate-${arch}-recreated-$$"
+    log "  Recreated container: $container_name"
+    run_validation_container "$container_name" "$arch" "$image_tag"
+    wait_for_gate "$container_name" "$arch" "after-recreate" "$gate_timeout"
+    verify_clean_shutdown "$container_name" "$arch" "after-recreate"
 
-    while (( SECONDS < restart_deadline )); do
-        state=$(get_container_state "$container_name")
-        if [[ "$state" != "running" ]]; then
-            error "  Container exited after restart"
-            print_container_state "$container_name"
-            preserve_failure "$container_name" "$arch" "validation" "Container exited after restart: $state"
-            fatal "Validation failed: container did not survive restart"
-        fi
-
-        systemd_state=$(timeout 10 docker exec "$container_name" systemctl is-system-running 2>/dev/null; true)
-        systemd_state="${systemd_state:-unknown}"
-        if [[ "$systemd_state" == "running" || "$systemd_state" == "degraded" ]]; then
-            log "  ✓ Container survived restart (systemd: $systemd_state)"
-            break
-        fi
-
-        sleep 2
-    done
-
-    if [[ "$systemd_state" != "running" && "$systemd_state" != "degraded" ]]; then
-        warn "  ✗ systemd not ready after restart after ${restart_timeout}s (state: $systemd_state)"
-        validation_state="degraded"
+    mapfile -t markers < <(sed -n 's/^marker:\(.*\)=.*/\1/p' <<<"$evidence_before")
+    evidence_after=$(collect_persistence_evidence "$container_name" "${markers[@]}")
+    mismatch="$(gate_persistence_mismatch "$evidence_before" "$evidence_after" "$token" "${COMPOSE_VOLUME_TARGETS[@]}")"
+    if [[ -n "$mismatch" ]]; then
+        preserve_failure "$container_name" "$arch" "validation" "persistence after recreate: ${mismatch}"
+        fatal "Validation failed: persistence after recreate: ${mismatch}"
     fi
+    log "  ✓ State survived the recreate (uuid, system_ip, test markers, active data directories)"
+    log "  Detected database servers and data directories (after the recreate):"
+    sed -n 's/^server=/    server /p;s/^datadir=/    datadir /p' <<<"$evidence_after" >&2
 
-    # Show running services summary. Keep this bounded: if systemd/dbus is stuck
-    # after restart, an unbounded `docker exec systemctl ...` can hang the CI job.
+    # Show running services summary. Keep this bounded: an unbounded `docker exec systemctl`
+    # can hang the CI job.
     log "Running services after validation:"
-    if [[ "$systemd_state" == "running" || "$systemd_state" == "degraded" ]]; then
-        timeout 20 docker exec "$container_name" \
-            systemctl list-units --type=service --state=running 2>/dev/null \
-            | grep -E '^\s*\S+\.service' \
-            | head -15 >&2 \
-            || warn "  Could not list running services after validation"
-    else
-        warn "  Skipping systemctl service summary because systemd is not ready after restart"
-        print_container_state "$container_name" "  "
-        timeout 10 docker logs --tail 120 "$container_name" >&2 || true
-    fi
+    timeout 20 docker exec "$container_name" \
+        systemctl list-units --type=service --state=running 2>/dev/null \
+        | grep -E '^\s*\S+\.service' \
+        | head -15 >&2 \
+        || warn "  Could not list running services after validation"
 
     # Cleanup validation container
     timeout 30 docker stop -t 10 "$container_name" >/dev/null 2>&1 || true
     timeout 30 docker rm -f "$container_name" >/dev/null 2>&1 || true
     remove_from_cleanup "$container_name"
+    remove_compose_dirs
 
-    log "Validation complete (result: $validation_state)"
-    
-    # Return validation result for provenance
-    printf -v "$__out" '%s' "$validation_state"
+    log "Validation complete (result: passed)"
+
+    # Return validation result for provenance; a failed gate never gets here.
+    printf -v "$__out" '%s' "passed"
 }
 
 #######################################
@@ -1567,18 +1592,13 @@ write_build_provenance() {
     ensure_artifacts_dir
     local provenance_file="${BUILD_ARTIFACTS_DIR}/provenance-${VERSION}-${arch}.json"
 
-    # Get image digest.
-    # Guard the array in the template instead of relying on the `||` fallback:
-    # a never-pushed image has an empty .RepoDigests, and `index` on it aborts
-    # template execution *after* docker already emitted a newline to stdout.
-    # The fallback then appends to that newline, yielding "\nlocal-only" — which
-    # jq faithfully records in the provenance file as a bogus digest value.
+    # Guard .RepoDigests in the template: `index` on the empty list of a never-pushed image aborts
+    # after docker printed a newline, and the `||` fallback would then record "\nlocal-only".
     local image_digest
     image_digest=$(docker image inspect \
         --format '{{if .RepoDigests}}{{index .RepoDigests 0}}{{else}}local-only{{end}}' \
         "$image_tag" 2>/dev/null || echo "local-only")
 
-    # Get image size
     local image_size
     image_size=$(docker image inspect --format '{{.Size}}' "$image_tag" 2>/dev/null || echo "0")
 
@@ -1662,26 +1682,42 @@ build_arch_image() {
         warn "Skipping validation (SKIP_VALIDATION=true)"
     fi
     arch_validation_results+=("$validation_result")
+    # The publish job accepts only the image ID recorded here, so a later rebuild cannot slip in.
+    if [[ "$validation_result" == "passed" ]]; then
+        local gate_image_id
+        gate_image_id="$(docker image inspect --format '{{.Id}}' "$final_tag")" \
+            || fatal "Could not read the image ID of ${final_tag}"
+        gate_result_json "$arch" "$VERSION" "$gate_image_id" "$DIAGNOSTICS_PYZ_SHA" > "${BUILD_ARTIFACTS_DIR}/gate-result-${arch}.json" \
+            || fatal "Could not write the gate result for ${arch}"
+    fi
 
     # Unvalidated images keep only their arch tag; release aliases need a validated image.
     if [[ "$validation_result" == "skipped" ]]; then
         warn "Image ${final_tag} was NOT validated; local ${IMAGE_NAME}:${VERSION} and latest aliases are not set"
-    elif [[ "$validation_result" == "degraded" ]]; then
-        warn "Image ${final_tag} validated as degraded; local ${IMAGE_NAME}:${VERSION} and latest aliases are not set"
     else
         tag_local_aliases "$final_tag"
     fi
 
-    # Push if requested — refuse degraded images unless explicitly overridden.
+    # Push if requested; a failed gate has already ended the build.
     if [[ "$PUSH" == "true" ]]; then
-        if [[ "$validation_result" == "degraded" && "${ALLOW_DEGRADED_PUBLISH:-false}" != "true" ]]; then
-            fatal "Refusing to push degraded image for ${arch}. Set ALLOW_DEGRADED_PUBLISH=true to override."
-        fi
         if [[ "$validation_result" == "skipped" ]]; then
             warn "Publishing ${arch} image WITHOUT validation (SKIP_VALIDATION=true)"
         fi
+        if [[ "$validation_result" == "passed" ]]; then
+            local recorded_id current_id
+            recorded_id="$(jq -r '.image_id // empty' "${BUILD_ARTIFACTS_DIR}/gate-result-${arch}.json")"
+            current_id="$(docker image inspect --format '{{.Id}}' "$final_tag")" \
+                || fatal "Could not read the image ID of ${final_tag}"
+            [[ -n "$recorded_id" && "$recorded_id" == "$current_id" ]] \
+                || fatal "Refusing to push ${final_tag}: image ${current_id:-<none>} is not the gate-validated ${recorded_id:-<none>}"
+        fi
         log "Pushing ${final_tag}"
         docker push "$final_tag" >&2
+        local pushed_ref
+        pushed_ref="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$final_tag" \
+            | grep -F "${IMAGE_NAME}@" | head -n 1 || true)"
+        [[ -n "$pushed_ref" ]] || fatal "No registry digest recorded for ${final_tag} after the push"
+        arch_image_digests+=("$pushed_ref")
     fi
 
     # Cleanup build artifacts
@@ -1718,51 +1754,26 @@ publish_manifests() {
 
     local validation_result
     for validation_result in "${arch_validation_results[@]}"; do
-        if [[ "$validation_result" == "degraded" && "${ALLOW_DEGRADED_PUBLISH:-false}" != "true" ]]; then
-            fatal "Refusing to publish manifests: a build is degraded"
-        fi
         if [[ "$validation_result" == "skipped" ]]; then
             warn "Publishing manifest for image built WITHOUT validation (SKIP_VALIDATION=true)"
         fi
     done
 
-    local promote_latest
-    promote_latest="$(resolve_promote_latest)"
-    log "Promote latest: ${promote_latest}"
-
+    if (( ${#arch_image_digests[@]} != ${#arch_image_tags[@]} )); then
+        fatal "Digest tracking mismatch: ${#arch_image_digests[@]} digest(s) for ${#arch_image_tags[@]} image(s)"
+    fi
+    # latest is promoted only by the CI release workflow, from digests that passed the gate on both architectures.
+    log "latest is never pushed by build.sh"
     if (( ${#arch_image_tags[@]} == 1 )); then
-        local version_tag="${IMAGE_NAME}:${VERSION}"
-        local latest_tag="${IMAGE_NAME}:latest"
-
-        log "Publishing single-arch tags"
-        docker tag "${arch_image_tags[0]}" "$version_tag"
-        docker push "$version_tag"
-
-        if [[ "$promote_latest" == "true" ]]; then
-            docker tag "${arch_image_tags[0]}" "$latest_tag"
-            docker push "$latest_tag"
-            PUBLISHED_LATEST=true
-        else
-            log "Skipped latest tag promotion"
-        fi
+        log "Publishing single-arch version tag"
+        docker tag "${arch_image_tags[0]}" "${IMAGE_NAME}:${VERSION}"
+        docker push "${IMAGE_NAME}:${VERSION}"
         return
     fi
-
-    log "Creating multi-arch manifest for ${#arch_image_tags[@]} images"
+    log "Creating multi-arch manifest for ${#arch_image_digests[@]} pushed digests"
     docker manifest rm "${IMAGE_NAME}:${VERSION}" >/dev/null 2>&1 || true
-    if [[ "$promote_latest" == "true" ]]; then
-        docker manifest rm "${IMAGE_NAME}:latest" >/dev/null 2>&1 || true
-    fi
-    # Push versioned manifest first; only update latest after it succeeds.
-    docker manifest create "${IMAGE_NAME}:${VERSION}" "${arch_image_tags[@]}"
+    docker manifest create "${IMAGE_NAME}:${VERSION}" "${arch_image_digests[@]}"
     docker manifest push "${IMAGE_NAME}:${VERSION}" || fatal "Versioned manifest push failed"
-    if [[ "$promote_latest" == "true" ]]; then
-        docker manifest create "${IMAGE_NAME}:latest" "${arch_image_tags[@]}"
-        docker manifest push "${IMAGE_NAME}:latest" || fatal "latest manifest push failed"
-        PUBLISHED_LATEST=true
-    else
-        log "Skipped latest manifest promotion"
-    fi
     # Note: arch-specific remote tag cleanup (${VERSION}-amd64 etc.) requires
     # the Docker Hub API and is handled exclusively by the CI create-manifest job.
     # build.sh has no Hub credentials and cannot delete remote tags directly.
@@ -1781,6 +1792,8 @@ main() {
     require_cmd timeout
     require_cmd mktemp
 
+    gate_publish_allowed "$PUSH" "${SKIP_VALIDATION:-false}" "${ALLOW_UNVALIDATED_PUBLISH:-false}" \
+        || fatal "Refusing PUSH=true with SKIP_VALIDATION=true: it would publish unvalidated images. Set ALLOW_UNVALIDATED_PUBLISH=true to override explicitly."
     load_config
     validate_requested_platforms
     # Resolve the artifacts path before the banner prints it.
@@ -1794,6 +1807,11 @@ main() {
     log "║  Artifacts: ${BUILD_ARTIFACTS_DIR}"
     log "╚══════════════════════════════════════════════════════════════╝"
 
+    # One archive for every architecture: built once here, so amd64 and arm64 get the same bytes.
+    DIAGNOSTICS_PYZ_DIR="${BUILD_ARTIFACTS_DIR}/diagnostics-pyz"
+    DIAGNOSTICS_PYZ_SHA="$(build_diagnostics_pyz "$REPO_ROOT" "${DIAGNOSTICS_PYZ_DIR}/diagnostics.pyz")" \
+        || fatal "Could not build the diagnostics zipapp"
+    log "Diagnostics zipapp: sha256 ${DIAGNOSTICS_PYZ_SHA}"
     for platform in "${requested_platforms[@]}"; do
         local arch="${platform#linux/}"
         local installer_url
@@ -1809,11 +1827,7 @@ main() {
 
     if [[ "$PUSH" == "true" ]]; then
         log "Pushed: ${IMAGE_NAME}:${VERSION}"
-        if [[ "$PUBLISHED_LATEST" == "true" ]]; then
-            log "Pushed: ${IMAGE_NAME}:latest"
-        else
-            log "Skipped: ${IMAGE_NAME}:latest"
-        fi
+        log "Skipped: ${IMAGE_NAME}:latest (promoted only by the CI release workflow)"
     else
         log "Local images:"
         for tag in "${arch_image_tags[@]}"; do
@@ -1840,9 +1854,10 @@ Environment variables:
     VERSION                    Override version tag (derived from URL if not set)
     PLATFORMS                  Target platforms (default: linux/amd64,linux/arm64)
     PUSH                       Push images (default: true)
-    PROMOTE_LATEST             Promote latest tag: auto, true, false (default: auto)
-    SKIP_VALIDATION            Skip runtime validation (default: false)
-    ALLOW_DEGRADED_PUBLISH     Push image even when validation result is degraded (default: false)
+    PROMOTE_LATEST             Local latest alias only: auto, true, false (default: auto); build.sh never pushes latest
+    SKIP_VALIDATION            Skip runtime validation (default: false); refused together with PUSH=true
+    ALLOW_UNVALIDATED_PUBLISH  Explicit override that permits PUSH=true with SKIP_VALIDATION=true (default: false;
+                               environment only, never read from build.env, never set by the GitHub workflow)
     BUILD_ARTIFACTS_DIR        Directory for artifacts (default: a fresh mktemp dir under /tmp/uos-build-*)
     BUILD_DATE                 ISO8601 timestamp for reproducible builds (default: current git commit time, else current time)
     PRESERVE_FAILURE_CONTAINERS  Keep containers on failure for debugging, stopped (default: true)

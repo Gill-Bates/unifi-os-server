@@ -1,4 +1,9 @@
-#!/bin/sh
+#!/usr/bin/env bash
+#
+# docker/systemctl-stub.sh
+# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+#
+
 # Stub for systemctl to work without systemd running (for container builds).
 # The upstream installer only needs service-management commands to succeed
 # while it lays down unit files in the image filesystem.

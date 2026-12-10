@@ -1,0 +1,70 @@
+# pyproject.toml — tooling configuration only; the repository is not a Python distribution.
+[project]
+name = "unifi-os-server-tools"
+version = "0.0.0"
+requires-python = ">=3.9"
+
+[dependency-groups]
+# pytest 8.4 is the last line that supports Python 3.9; ruff is pinned like in dms-manager.
+dev = [
+    "pytest==8.4.2",
+    "ruff==0.17.6",
+]
+
+[tool.uv]
+# Not a distribution: uv only locks and installs the dev group.
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests/python"]
+# docker/ holds the uos_diagnostics package; tests/python holds the shared support module.
+pythonpath = ["docker", "tests/python"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py39"
+
+[tool.ruff.lint]
+select = [
+    "A",     # builtins shadowing
+    "ARG",   # unused arguments
+    "B",     # bugbear
+    "BLE",   # blind except
+    "C4",    # comprehensions
+    "DTZ",   # naive datetimes
+    "E",     # pycodestyle errors
+    "ERA",   # commented-out code
+    "F",     # pyflakes
+    "FURB",  # modern stdlib idioms
+    "G",     # logging format
+    "I",     # import sorting
+    "ISC",   # implicit string concatenation
+    "LOG",   # logging misuse
+    "N",     # pep8-naming
+    "PERF",  # performance traps
+    "PIE",   # misc lints
+    "PL",    # pylint subset
+    "PTH",   # pathlib
+    "RET",   # return simplifications
+    "RSE",   # raise cleanups
+    "RUF",   # ruff-specific
+    "S",     # bandit
+    "SIM",   # simplifications
+    "SLF",   # private member access
+    "T20",   # stray print()
+    "TRY",   # exception antipatterns
+    "UP",    # pyupgrade
+    "W",     # pycodestyle warnings
+]
+ignore = [
+    "ISC001",  # formatter-owned
+]
+
+[tool.ruff.lint.per-file-ignores]
+# The tests start the project's own CLI and zipapp via subprocess.
+"tests/python/**" = ["S603"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"

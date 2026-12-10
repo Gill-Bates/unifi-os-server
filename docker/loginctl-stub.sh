@@ -1,4 +1,9 @@
-#!/bin/sh
+#!/usr/bin/env bash
+#
+# docker/loginctl-stub.sh
+# Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
+#
+
 # Stub for loginctl to work without systemd running (for container builds)
 # Handles enable-linger by creating the linger file directly
 set -eu
