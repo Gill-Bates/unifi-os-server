@@ -131,6 +131,50 @@ validate_bool_env() {
     esac
 }
 
+remove_generated_file_if_exact() {
+    local path="$1" expected="$2"
+
+    if [ -f "$path" ] && [ ! -L "$path" ] && cmp -s "$path" <(printf '%s' "$expected"); then
+        rm -- "$path"
+    fi
+}
+
+configure_rabbitmq_legacy_startup() {
+    local enabled="$1" dropin_dir="${2:-/etc/systemd/system/rabbitmq-server.service.d}"
+    local legacy_override="$dropin_dir/override.conf"
+    local compatibility_dropin="$dropin_dir/00-uos-rabbitmq-legacy.conf"
+    local legacy_override_content=$'[Service]\nType=simple\n'
+    local compatibility_dropin_content=$'[Service]\nType=simple\nExecStartPost=/usr/bin/timeout --kill-after=5s 120s /usr/sbin/rabbitmqctl wait --pid $MAINPID --timeout 115\n'
+
+    remove_generated_file_if_exact "$legacy_override" "$legacy_override_content"
+
+    if [ "$enabled" != "true" ]; then
+        remove_generated_file_if_exact "$compatibility_dropin" "$compatibility_dropin_content"
+        return 0
+    fi
+
+    if [ -e "$compatibility_dropin" ] || [ -L "$compatibility_dropin" ]; then
+        if [ -f "$compatibility_dropin" ] && [ ! -L "$compatibility_dropin" ] \
+            && cmp -s "$compatibility_dropin" <(printf '%s' "$compatibility_dropin_content"); then
+            return 0
+        fi
+        log_error "Refusing to overwrite existing RabbitMQ drop-in: $compatibility_dropin"
+        return 1
+    fi
+
+    mkdir -p "$dropin_dir"
+    # This sorts before vendor drop-ins so readiness finishes before their ExecStartPost hooks.
+    printf '%s' "$compatibility_dropin_content" > "$compatibility_dropin"
+}
+
+is_synology_platform() {
+    [ "$1" = "synology" ] || [ "$1" = "synology-legacy" ]
+}
+
+rabbitmq_legacy_startup_enabled() {
+    [ "$1" = "synology-legacy" ]
+}
+
 # -----------------------------------------------------------------------------
 # Validate required environment variables (fail-fast)
 # -----------------------------------------------------------------------------
@@ -292,11 +336,13 @@ list_pg_clusters() {
 
 # Apply Synology patches
 SYS_VENDOR="/sys/class/dmi/id/sys_vendor"
+SYNOLOGY_HARDWARE=false
 if { [ -f "$SYS_VENDOR" ] && grep -qs "Synology" "$SYS_VENDOR"; } \
-    || [ "${HARDWARE_PLATFORM:-}" = "synology" ]; then
+    || is_synology_platform "${HARDWARE_PLATFORM:-}"; then
+    SYNOLOGY_HARDWARE=true
 
-    if [ "${HARDWARE_PLATFORM:-}" = "synology" ]; then
-        log_info "HARDWARE_PLATFORM=synology, applying patches..."
+    if is_synology_platform "${HARDWARE_PLATFORM:-}"; then
+        log_info "HARDWARE_PLATFORM=${HARDWARE_PLATFORM}, applying patches..."
     else
         log_info "Synology hardware detected via DMI, applying patches..."
     fi
@@ -321,13 +367,6 @@ if { [ -f "$SYS_VENDOR" ] && grep -qs "Synology" "$SYS_VENDOR"; } \
             echo "PIDFile="
         } > "/etc/systemd/system/postgresql@${pg_unit}.service.d/override.conf"
     done
-    # Set rabbitmq overrides
-    mkdir -p /etc/systemd/system/rabbitmq-server.service.d
-    {
-        echo "[Service]"
-        echo "Type=simple"
-    } > /etc/systemd/system/rabbitmq-server.service.d/override.conf
-
     # Set ulp-go overrides
     mkdir -p /etc/systemd/system/ulp-go.service.d
     {
@@ -336,6 +375,13 @@ if { [ -f "$SYS_VENDOR" ] && grep -qs "Synology" "$SYS_VENDOR"; } \
     } > /etc/systemd/system/ulp-go.service.d/override.conf
 
     log_success "Synology patches applied"
+fi
+
+# Keep the vendor Type=notify default unless the explicit legacy platform value is selected.
+if rabbitmq_legacy_startup_enabled "${HARDWARE_PLATFORM:-}"; then
+    configure_rabbitmq_legacy_startup true
+else
+    configure_rabbitmq_legacy_startup false
 fi
 
 # Set UOS_SYSTEM_IP for device adoption

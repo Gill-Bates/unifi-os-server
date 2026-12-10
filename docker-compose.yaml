@@ -37,7 +37,7 @@ services:
       UOS_SYSTEM_IP: ${UOS_SYSTEM_IP:-}
       # Set to `true` to forward the full systemd journal to Docker logs.
       UOS_SHOW_JOURNAL: ${UOS_SHOW_JOURNAL:-false}
-      # Optional: set to `synology` if running on Synology NAS.
+      # Optional: `synology` keeps vendor startup; `synology-legacy` enables RabbitMQ compatibility.
       HARDWARE_PLATFORM: ${HARDWARE_PLATFORM:-}
     volumes:
       # Required: cgroup mount for systemd
