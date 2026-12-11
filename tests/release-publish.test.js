@@ -22,18 +22,19 @@ const params = { name: 'UniFi OS Server 5.1.42', body: 'body', target_commitish:
 function fakeClient({ releases = [], digestInApi = true, corruptUploads = false } = {}) {
   const calls = [];
   let nextId = 100;
+  let nextReleaseId = Math.max(0, ...releases.map((release) => release.id)) + 1;
   const client = {
     calls, releases,
     listReleases: async () => releases,
     createDraft: async (p) => {
       calls.push(['createDraft', p]);
-      const release = { id: 1, draft: true, tag_name: p.tag_name, assets: [] };
+      const release = { id: nextReleaseId++, draft: true, tag_name: p.tag_name, assets: [] };
       releases.push(release);
       return release;
     },
     publish: async (id, p) => {
       calls.push(['publish', id, p]);
-      releases.find((r) => r.id === id).draft = false;
+      Object.assign(releases.find((r) => r.id === id), p, { draft: false });
     },
     uploadAsset: async (id, name, data) => {
       calls.push(['upload', name]);
@@ -45,6 +46,12 @@ function fakeClient({ releases = [], digestInApi = true, corruptUploads = false 
     deleteAsset: async (id) => {
       calls.push(['deleteAsset', id]);
       for (const r of releases) { r.assets = r.assets.filter((a) => a.id !== id); }
+    },
+    deleteRelease: async (id) => {
+      calls.push(['deleteRelease', id]);
+      const index = releases.findIndex((release) => release.id === id);
+      assert.notEqual(index, -1);
+      releases.splice(index, 1);
     },
     listAssets: async (id) => releases.find((r) => r.id === id).assets,
     downloadAsset: async (id) => {
@@ -237,7 +244,7 @@ test('github client adapter maps to the REST endpoints', async () => {
     paginate: async (fn, args) => { seen.push(['paginate', args]); return []; },
     rest: { repos: {
       listReleases: 'listReleases', listReleaseAssets: 'listReleaseAssets',
-      createRelease: endpoint('createRelease'), updateRelease: endpoint('updateRelease'),
+      createRelease: endpoint('createRelease'), updateRelease: endpoint('updateRelease'), deleteRelease: endpoint('deleteRelease'),
       uploadReleaseAsset: endpoint('uploadReleaseAsset'), deleteReleaseAsset: endpoint('deleteReleaseAsset'),
       getReleaseAsset: endpoint('getReleaseAsset', new TextEncoder().encode('hi').buffer)
     } }
@@ -248,6 +255,8 @@ test('github client adapter maps to the REST endpoints', async () => {
   assert.equal(seen[0][1].draft, true);
   assert.equal(seen[1][1].draft, false);
   assert.equal((await client.downloadAsset(4)).toString(), 'hi');
+  await client.deleteRelease(3);
+  assert.deepEqual(seen.at(-1), ['deleteRelease', { owner: 'o', repo: 'r', release_id: 3 }]);
 });
 
 test('planning is read-only and a published mismatch aborts before any mutation', async () => {

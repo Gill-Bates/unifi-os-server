@@ -38,7 +38,9 @@ PY
         stage_rc=$?
         (( stage_rc == 0 )) || exit "$stage_rc"
     ) || rc=$?
-    rm -rf -- "$stage" || { (( rc != 0 )) || rc=$?; }
+    if ! rm -rf -- "$stage"; then
+        (( rc != 0 )) || rc=1
+    fi
     (( rc == 0 )) || return "$rc"
     digest="$(sha256sum "$out")" || return "$?"
     printf '%s\n' "${digest%% *}"

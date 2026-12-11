@@ -194,12 +194,13 @@ is_synology_platform() {
 }
 
 update_system_ip_property() {
-    local properties_file="$1" system_ip="$2" temp_file
-    temp_file="$(mktemp "${properties_file}.tmp.XXXXXX")" || return 1
+    local properties_file="$1" system_ip="$2" temp_dir="$3" temp_file
+    temp_file="$(mktemp "$temp_dir/system-properties.XXXXXX")" || return 1
     if ! sed "s|^system_ip=.*|system_ip=${system_ip}|" "$properties_file" > "$temp_file"; then
         rm -f -- "$temp_file"
         return 1
     fi
+    # Truncate the original so a single-file bind mount keeps its inode, owner and mode.
     if ! cat "$temp_file" > "$properties_file"; then
         rm -f -- "$temp_file"
         return 1
@@ -416,7 +417,7 @@ if [ -n "${UOS_SYSTEM_IP:-}" ]; then
         printf 'system_ip=%s\n' "$UOS_SYSTEM_IP" > "$UNIFI_SYSTEM_PROPERTIES"
     else
         if grep -q "^system_ip=.*" "$UNIFI_SYSTEM_PROPERTIES"; then
-            if ! update_system_ip_property "$UNIFI_SYSTEM_PROPERTIES" "$UOS_SYSTEM_IP"; then
+            if ! update_system_ip_property "$UNIFI_SYSTEM_PROPERTIES" "$UOS_SYSTEM_IP" /run; then
                 log_error "Could not update system_ip in $UNIFI_SYSTEM_PROPERTIES"
                 exit 1
             fi

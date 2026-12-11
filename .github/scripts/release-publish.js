@@ -38,14 +38,25 @@ function selectRelease(releases, tagName) {
 /**
  * Read-only step: finds the release of the tag and decides what may happen. Call it before any
  * mutation (tag move, draft, upload).
- * @param {object} input `{client, tagName, assets, requiredNames}`; `assets` are the expected
+ * @param {object} input `{client, tagName, assets, requiredNames, replaceExisting}`; `assets` are the expected
  *   `{name, data: Buffer}`, `requiredNames` the asset names this release type must contain.
+ *   `replaceExisting` opts into verified draft replacement of a published release.
  * @returns {Promise<object>} publication state for `executePublication`
  * @throws {ReleaseConflictError} when a published release does not hold the expected assets
  */
-async function planPublication({ client, tagName, assets, requiredNames = [] }) {
+async function planPublication({ client, tagName, assets, requiredNames = [], replaceExisting = false }) {
   const expected = assets.map(({ name, data }) => ({ name, size: data.length, sha256: sha256Of(data) }));
-  const existing = selectRelease(await client.listReleases(), tagName);
+  const releases = await client.listReleases();
+  const original = selectRelease(releases, tagName);
+  const stagedTagName = `${tagName}-rebuild`;
+  const staged = replaceExisting ? selectRelease(releases, stagedTagName) : null;
+  if (staged && !staged.draft) {
+    throw new ReleaseConflictError(`Replacement release ${stagedTagName} is already published; clean up manually.`);
+  }
+  const replacing = replaceExisting && (staged || (original && !original.draft));
+  const existing = replacing ? staged : original;
+  const replaced = replacing ? original : null;
+  const draftTagName = replacing ? stagedTagName : tagName;
   const resolved = existing ? await resolveAssets(client, existing.assets || [], expected) : [];
   const plan = planRelease({
     release: existing && { draft: existing.draft, assets: resolved },
@@ -58,7 +69,7 @@ async function planPublication({ client, tagName, assets, requiredNames = [] }) 
       'Nothing was changed; resolve this manually.'
     );
   }
-  return { existing, plan, expected };
+  return { existing, replaced, draftTagName, plan, expected };
 }
 
 /**
@@ -68,7 +79,7 @@ async function planPublication({ client, tagName, assets, requiredNames = [] }) 
  * @returns {Promise<{outcome: 'published'|'published-complete', releaseId: number}>}
  */
 async function executePublication({ client, tagName, params, assets, publication, log = () => {} }) {
-  const { existing, plan, expected } = publication;
+  const { existing, replaced, draftTagName = tagName, plan, expected } = publication;
   if (plan.action === 'published-complete') {
     log(`Release ${tagName} is already published with all expected assets; nothing to do.`);
     return { outcome: 'published-complete', releaseId: existing.id };
@@ -78,8 +89,8 @@ async function executePublication({ client, tagName, params, assets, publication
   if (plan.action === 'create') {
     // make_latest only matters on publish.
     const { make_latest: ignored, ...draftParams } = params;
-    release = await client.createDraft({ ...draftParams, tag_name: tagName });
-    log(`Created draft release ${release.id} for ${tagName}`);
+    release = await client.createDraft({ ...draftParams, tag_name: draftTagName });
+    log(`Created draft release ${release.id} for ${draftTagName}`);
   } else {
     log(`Resuming draft release ${release.id} for ${tagName}: ${plan.upload.length} upload(s), ${plan.remove.length} removal(s)`);
     for (const asset of plan.remove) {
@@ -110,14 +121,18 @@ async function executePublication({ client, tagName, params, assets, publication
     throw new Error(`Draft release ${release.id} failed verification: ${describe(corrupt)}. The draft was left unpublished.`);
   }
 
+  if (replaced) {
+    await client.deleteRelease(replaced.id);
+    log(`Deleted release ${replaced.id} for ${tagName} after replacement verification`);
+  }
   await client.publish(release.id, { ...params, tag_name: tagName });
   log(`Published release ${release.id} for ${tagName}`);
   return { outcome: 'published', releaseId: release.id };
 }
 
-/** Plans and executes in one call; a published release is never modified. */
-async function publishRelease({ client, tagName, params, assets, requiredNames, log }) {
-  const publication = await planPublication({ client, tagName, assets, requiredNames });
+/** Plans and executes in one call; replacement requires the explicit replaceExisting opt-in. */
+async function publishRelease({ client, tagName, params, assets, requiredNames, replaceExisting = false, log }) {
+  const publication = await planPublication({ client, tagName, assets, requiredNames, replaceExisting });
   return executePublication({ client, tagName, params, assets, publication, log });
 }
 
@@ -132,6 +147,7 @@ function createGithubClient(github, { owner, repo }) {
       owner, repo, release_id: id, name, data, headers: { 'content-type': 'application/json' }
     })).data,
     deleteAsset: (id) => rest.deleteReleaseAsset({ owner, repo, asset_id: id }),
+    deleteRelease: (id) => rest.deleteRelease({ owner, repo, release_id: id }),
     listAssets: (id) => github.paginate(rest.listReleaseAssets, { owner, repo, release_id: id, per_page: 100 }),
     downloadAsset: async (id) => Buffer.from((await rest.getReleaseAsset({
       owner, repo, asset_id: id, headers: { accept: 'application/octet-stream' }
