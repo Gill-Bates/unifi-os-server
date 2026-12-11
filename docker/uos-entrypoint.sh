@@ -48,7 +48,9 @@ cat << 'BANNER'
 BANNER
 printf "${C_RESET}"
 printf "  ${C_GRAY}────────────────────────────────────────────────────${C_RESET}\n"
-printf "  ${C_DIM}UniFi OS Server${C_RESET}  ${C_CYAN}https://github.com/Gill-Bates/unifi-os-server${C_RESET}\n"
+# Short SHA baked in at build time; local builds without git info show "unknown".
+BUILD_COMMIT_SHORT="$(printf %.7s "${UOS_BUILD_COMMIT:-}")"
+printf "  ${C_DIM}UniFi OS Server${C_RESET}  ${C_CYAN}https://github.com/Gill-Bates/unifi-os-server${C_RESET}  ${C_GRAY}#%s${C_RESET}\n" "${BUILD_COMMIT_SHORT:-unknown}"
 printf "  ${C_GRAY}────────────────────────────────────────────────────${C_RESET}\n\n"
 
 # Logging helpers (no timestamps; the container runtime adds them to logs)
@@ -216,7 +218,6 @@ fi
 UOS_SHOW_JOURNAL="${UOS_SHOW_JOURNAL:-false}"
 validate_bool_env "UOS_SHOW_JOURNAL" "$UOS_SHOW_JOURNAL"
 # Fail closed before anything is written: refuse to start on unmigrated legacy data.
-log_section "Legacy data"
 # shellcheck source=docker/uos-legacy-guard.sh
 . /usr/local/lib/uos/legacy-guard.sh || { log_error "legacy guard missing"; exit 69; }
 uos_legacy_guard "" || exit "$?"

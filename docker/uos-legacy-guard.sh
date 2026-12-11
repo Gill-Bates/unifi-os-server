@@ -81,6 +81,8 @@ uos_legacy_findings() {
 
 _uos_lg_print_refusal() {
     local line kind path rel moves=""
+    # The section header is shown only on a refusal; a clean start prints nothing.
+    if declare -F log_section >/dev/null; then log_section "Legacy data"; fi
     log_error "UniFi OS Server cannot safely start with the existing data layout."
     while IFS= read -r line; do
         case "$line" in
