@@ -198,7 +198,7 @@ gate_classify_diagnostics() {
 # The test overrides select other roots; build.sh runs this function inside the container.
 gate_detect_data_dirs() {
     local proc="${GATE_PROC_ROOT:-/proc}" f pid dir cmdline engine arg prev base cfg
-    local pattern
+    local pattern real
     local -a patterns roots argv
     local -A lockdir=()
     read -r -a patterns <<<"${GATE_PG_LOCK_GLOBS:-/run/postgresql/.s.PGSQL.*.lock /var/run/postgresql/.s.PGSQL.*.lock}"
@@ -248,6 +248,9 @@ gate_detect_data_dirs() {
             cfg=""
             [[ -n "$dir" ]] || dir="${lockdir[$pid]:-}"
             if [[ -n "$dir" ]]; then
+                # UniFi 5.x passes /usr/lib/unifi/data/db, a symlink into a mount; compare the real path.
+                real="$(readlink -f -- "$dir" 2>/dev/null || true)"
+                [[ -z "$real" ]] || dir="$real"
                 printf 'server %s %s %s\n' "$engine" "$pid" "$dir"
                 printf '%s %s\n' "$engine" "$dir"
             else
