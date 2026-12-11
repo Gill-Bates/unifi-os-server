@@ -15,6 +15,7 @@ from ..detect import MONGO_CONFIGS, _exec_args, _start_conf_auto
 from ..model import CheckResult, Fact, Section, fail, ok, unknown, warn
 from ..rootfs import RootFS
 from ..running import opt, parse_mongo_logpath
+from .services import NETWORK_11_MAJOR, unifi_network_version
 from ..textutil import is_abs_path
 
 TITLE = "File Ownership"
@@ -256,7 +257,9 @@ def build(ctx: Context) -> Section:
         return Section(
             TITLE, [unknown("Owners", f"{ctx.rootfs.path('/etc/passwd')} not readable — owners not resolved")]
         )
-    rows: list = _postgres_rows(ctx, ids) + _mongo_rows(ctx, ids)
+    major, _ = unifi_network_version(ctx)
+    mongo_rows = _mongo_rows(ctx, ids) if (major is None or major < NETWORK_11_MAJOR) else []
+    rows: list = _postgres_rows(ctx, ids) + mongo_rows
     if not rows:
         rows.append(Fact("Owners", "no PostgreSQL or MongoDB data directory detected"))
     return Section(TITLE, rows)

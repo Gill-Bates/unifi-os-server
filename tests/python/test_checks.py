@@ -135,6 +135,16 @@ class ServicesTest(SimTestCase):
         self.assertNotIn("Unused MongoDB path", volume_rows)
         self.assertNotIn("MongoDB data dir", volume_rows)
 
+        from uos_diagnostics.checks import ownership
+
+        owner_ctx_v11 = support.make_context(
+            self.sim,
+            support.FakeRunner(lambda argv: ProbeResult("OK", rc=0, stdout="11.0.0-12345-1\n") if argv[:2] == ["dpkg-query", "-W"] and argv[-1] == "unifi" else Runner(config_mod.load(self.sim.environ()), self.sim.environ()).run(argv)),
+        )
+        owner_rows_v11 = support.rows_of(ownership.build(owner_ctx_v11))
+        self.assertNotIn("MongoDB data", owner_rows_v11)
+        self.assertNotIn("MongoDB log", owner_rows_v11)
+
         self.sim.set_unit("unifi-mongodb", "active", "enabled")
         calls, supporting, listener_rows, volume_rows = self.run_mongodb_checks_for_version("10.1.89-34117-1")
         self.assertEqual(len(calls), 1)
