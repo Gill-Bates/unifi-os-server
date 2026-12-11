@@ -12,7 +12,7 @@ from pathlib import Path
 import support
 from support import SimTestCase
 from uos_diagnostics import config as config_mod
-from uos_diagnostics.checks import listeners, services, startlimit, volumes
+from uos_diagnostics.checks import listeners, ownership, services, startlimit, volumes
 from uos_diagnostics.checks.journal import FULL_VIEW, JOURNAL_WINDOW_MIN
 from uos_diagnostics.model import Status
 from uos_diagnostics.probe import TIMEOUT, ProbeResult, Runner
@@ -123,10 +123,11 @@ class ServicesTest(SimTestCase):
         supporting = support.rows_of(services.build_supporting(ctx))
         listener_rows = support.rows_of(listeners.build(ctx))
         volume_rows = support.rows_of(volumes.build(ctx))
-        return calls, supporting, listener_rows, volume_rows
+        owner_rows = support.rows_of(ownership.build(ctx))
+        return calls, supporting, listener_rows, volume_rows, owner_rows
 
     def test_mongodb_checks_follow_network_major_version(self):
-        calls, supporting, listener_rows, volume_rows = self.run_mongodb_checks_for_version("1:11.0.0-1")
+        calls, supporting, listener_rows, volume_rows, owner_rows = self.run_mongodb_checks_for_version("1:11.0.0-1")
         self.assertEqual(len(calls), 1)
         self.assertNotIn("MongoDB", supporting)
         self.assertNotIn("MongoDB (internal)", listener_rows)
@@ -134,14 +135,19 @@ class ServicesTest(SimTestCase):
         self.assertNotIn("MongoDB data", volume_rows)
         self.assertNotIn("Unused MongoDB path", volume_rows)
         self.assertNotIn("MongoDB data dir", volume_rows)
+        self.assertNotIn("MongoDB data", owner_rows)
+        self.assertNotIn("MongoDB log", owner_rows)
 
         self.sim.set_unit("unifi-mongodb", "active", "enabled")
-        calls, supporting, listener_rows, volume_rows = self.run_mongodb_checks_for_version("10.1.89-34117-1")
+        calls, supporting, listener_rows, volume_rows, owner_rows = self.run_mongodb_checks_for_version(
+            "10.1.89-34117-1"
+        )
         self.assertEqual(len(calls), 1)
         self.assertEqual(supporting["MongoDB"].status, Status.OK)
         self.assertEqual(listener_rows["27117/tcp"].status, Status.OK)
         self.assertIn("Unused MongoDB path", volume_rows)
         self.assertIn("MongoDB data dir", volume_rows)
+        self.assertIn("MongoDB data", owner_rows)
 
     def test_unknown_network_version_reports_mongodb_as_unknown(self):
         env = self.sim.environ()
@@ -158,12 +164,14 @@ class ServicesTest(SimTestCase):
         supporting = support.rows_of(services.build_supporting(ctx))
         listener_rows = support.rows_of(listeners.build(ctx))
         volume_rows = support.rows_of(volumes.build(ctx))
+        owner_rows = support.rows_of(ownership.build(ctx))
         self.assertEqual(len(calls), 1)
         for rows, label in (
             (supporting, "MongoDB"),
             (listener_rows, "MongoDB (internal)"),
             (volume_rows, "MongoDB data"),
             (volume_rows, "MongoDB data dir"),
+            (owner_rows, "MongoDB data"),
         ):
             self.assertEqual(rows[label].status, Status.UNKNOWN)
             self.assertIn("exit status 1", rows[label].note)
