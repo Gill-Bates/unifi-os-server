@@ -540,6 +540,8 @@ jobs:
       version: ${{ steps.manifest.outputs.version }}
       promote_latest: ${{ steps.manifest.outputs.promote_latest }}
       dev_image: ${{ steps.manifest.outputs.dev_image }}
+      replaced_index_digest: ${{ steps.manifest.outputs.replaced_index_digest }}
+      replaced_child_digests: ${{ steps.manifest.outputs.replaced_child_digests }}
     permissions:
       contents: read
 
@@ -697,9 +699,12 @@ jobs:
           # An existing version tag is replaced by the push; the same platform
           # digests make a retry an idempotent success. :dev moves by design.
           PUSH_PRIMARY=true
+          REPLACED_INDEX_DIGEST=""
+          REPLACED_CHILD_DIGESTS=""
           if [[ "$DEV_IMAGE" != "true" ]]; then
             INSPECT_ERR="$(mktemp)"
-            trap 'rm -f "${INSPECT_ERR}"' EXIT
+            OLD_BODY="$(mktemp)"
+            trap 'rm -f "${INSPECT_ERR}" "${OLD_BODY}"' EXIT
             if EXISTING_RAW="$(docker buildx imagetools inspect --raw "${MANIFEST_TAG}" 2>"${INSPECT_ERR}")"; then
               EXISTING_DIGESTS="$(jq -r '[.manifests[]? | select(.platform.os != "unknown") | .digest] | sort | .[]' <<< "${EXISTING_RAW}")" || {
                 echo "Existing ${MANIFEST_TAG} could not be parsed; refusing to overwrite it." >&2
@@ -711,6 +716,16 @@ jobs:
                 PUSH_PRIMARY=false
               else
                 echo "::notice title=tag replaced::${MANIFEST_TAG} is replaced (previous platform digests: ${EXISTING_DIGESTS//$'\n'/ })"
+                # Record the old objects now; prune-registry deletes them after the release, once nothing references them.
+                curl -fsS --connect-timeout 10 --max-time 30 -o "${OLD_BODY}" \
+                  -H "Authorization: Bearer ${REGISTRY_TOKEN}" \
+                  -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json' \
+                  "https://registry-1.docker.io/v2/${IMAGE_NAME}/manifests/${VERSION}" \
+                  || { echo "Could not read the manifest of ${MANIFEST_TAG} that is being replaced" >&2; exit 1; }
+                REPLACED_INDEX_DIGEST="sha256:$(sha256sum "${OLD_BODY}" | cut -d' ' -f1)"
+                REPLACED_CHILD_DIGESTS="$(jq -r --arg a "$AMD_DIGEST" --arg b "$ARM_DIGEST" \
+                  '[.manifests[]?.digest | select(. != $a and . != $b)] | .[]' "${OLD_BODY}")" \
+                  || { echo "The manifest of ${MANIFEST_TAG} that is being replaced could not be parsed" >&2; exit 1; }
               fi
             elif grep -qiE 'not found|manifest unknown|404' "${INSPECT_ERR}"; then
               echo "${MANIFEST_TAG} does not exist yet."
@@ -732,6 +747,17 @@ jobs:
             docker manifest push "${MANIFEST_TAG}" || { echo "Manifest push failed: ${MANIFEST_TAG}" >&2; exit 1; }
           fi
 
+          if [[ "$PUSH_PRIMARY" == "true" && "$DEV_IMAGE" != "true" ]]; then
+            # The tag must point at the new platform digests before anything old may be deleted.
+            PUSHED_DIGESTS="$(docker buildx imagetools inspect --raw "${MANIFEST_TAG}" \
+              | jq -r '[.manifests[]? | select(.platform.os != "unknown") | .digest] | sort | .[]')" \
+              || { echo "Could not verify ${MANIFEST_TAG} after the push" >&2; exit 1; }
+            if [[ "$PUSHED_DIGESTS" != "$(printf '%s\n%s\n' "$AMD_DIGEST" "$ARM_DIGEST" | sort)" ]]; then
+              echo "${MANIFEST_TAG} does not point at the new platform digests after the push" >&2
+              exit 1
+            fi
+          fi
+
           if [[ "$PROMOTE_LATEST" == "true" ]]; then
             docker manifest create "${IMAGE_NAME}:latest" "${IMAGES[@]}" --amend
             docker manifest push "${IMAGE_NAME}:latest" || { echo "latest manifest push failed" >&2; exit 1; }
@@ -749,6 +775,8 @@ jobs:
             echo "version=${VERSION}"
             echo "promote_latest=${PROMOTE_LATEST}"
             echo "dev_image=${DEV_IMAGE}"
+            echo "replaced_index_digest=${REPLACED_INDEX_DIGEST}"
+            echo "replaced_child_digests=${REPLACED_CHILD_DIGESTS//$'\n'/ }"
           } >> "$GITHUB_OUTPUT"
 
   create-release:
@@ -1011,7 +1039,7 @@ jobs:
               });
             }
 
-            // Read-only conflict detection first: a conflict must abort before the tag or release is touched.
+            // Read-only conflict detection first; the tag moves only after the replacement draft is verified.
             const client = createGithubClient(github, context.repo);
             let publication;
             try {
@@ -1021,9 +1049,6 @@ jobs:
                 assets: reportAssets,
                 replaceExisting: true
               });
-              if (publication.plan.action !== 'published-complete') {
-                await moveExistingTag();
-              }
               await executePublication({
                 client,
                 tagName,
@@ -1035,6 +1060,7 @@ jobs:
                 },
                 assets: reportAssets,
                 publication,
+                beforePublish: moveExistingTag,
                 log: (message) => console.log(message)
               });
             } catch (error) {
@@ -1056,6 +1082,14 @@ jobs:
       contents: read
 
     steps:
+      - name: Checkout registry cleanup script
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts/prune-replaced-image.js
+          sparse-checkout-cone-mode: false
+
       - name: Remove redundant arch-specific tags
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -1146,3 +1180,13 @@ jobs:
           delete_arch_tag amd64 "$AMD_DIGEST"
           delete_arch_tag arm64 "$ARM_DIGEST"
           echo "Published version tags and image objects are retained for recovery."
+
+      # Idempotent: an image that is already gone counts as success; any other API error fails the step.
+      - name: Delete the image replaced by this run
+        if: needs.create-manifest.outputs.dev_image != 'true' && needs.create-manifest.outputs.replaced_index_digest != ''
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          REPLACED_INDEX_DIGEST: ${{ needs.create-manifest.outputs.replaced_index_digest }}
+          REPLACED_CHILD_DIGESTS: ${{ needs.create-manifest.outputs.replaced_child_digests }}
+        run: node .github/scripts/prune-replaced-image.js

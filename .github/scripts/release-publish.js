@@ -82,11 +82,12 @@ async function planPublication({ client, tagName, assets, requiredNames = [], re
 
 /**
  * Creates or resumes the draft, uploads and verifies the assets, then publishes.
- * @param {object} input `{client, tagName, params, assets, publication, log}`; `params` are the
- *   release fields name, body, target_commitish, make_latest.
+ * @param {object} input `{client, tagName, params, assets, publication, log, beforePublish}`; `params` are the
+ *   release fields name, body, target_commitish, make_latest. `beforePublish` runs once the assets are verified,
+ *   right before the replaced release is deleted and the new one published.
  * @returns {Promise<{outcome: 'published'|'published-complete', releaseId: number}>}
  */
-async function executePublication({ client, tagName, params, assets, publication, log = () => {} }) {
+async function executePublication({ client, tagName, params, assets, publication, log = () => {}, beforePublish = async () => {} }) {
   const { existing, replaced, draftTagName = tagName, plan, expected } = publication;
   if (plan.action === 'published-complete') {
     log(`Release ${tagName} is already published with all expected assets; nothing to do.`);
@@ -129,6 +130,7 @@ async function executePublication({ client, tagName, params, assets, publication
     throw new Error(`Draft release ${release.id} failed verification: ${describe(corrupt)}. The draft was left unpublished.`);
   }
 
+  await beforePublish();
   if (replaced) {
     await client.deleteRelease(replaced.id);
     log(`Deleted release ${replaced.id} for ${tagName} after replacement verification`);
@@ -139,9 +141,9 @@ async function executePublication({ client, tagName, params, assets, publication
 }
 
 /** Plans and executes in one call; replacement requires the explicit replaceExisting opt-in. */
-async function publishRelease({ client, tagName, params, assets, requiredNames, replaceExisting = false, log }) {
+async function publishRelease({ client, tagName, params, assets, requiredNames, replaceExisting = false, log, beforePublish }) {
   const publication = await planPublication({ client, tagName, assets, requiredNames, replaceExisting });
-  return executePublication({ client, tagName, params, assets, publication, log });
+  return executePublication({ client, tagName, params, assets, publication, log, beforePublish });
 }
 
 /** Adapts the Octokit instance of actions/github-script to the client interface. */

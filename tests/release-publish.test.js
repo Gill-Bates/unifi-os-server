@@ -118,6 +118,30 @@ test('replace: an identical published release is left alone', async () => {
   assert.deepEqual(kinds(client).filter((k) => k !== 'download'), []);
 });
 
+test('replace: beforePublish runs after verification and before the old release is deleted', async () => {
+  const old = { id: 7, draft: false, tag_name: 'v5.1.42', assets: [stored(70, { name: 'trivy-amd64.json', data: Buffer.from('old') })] };
+  const client = fakeClient({ releases: [old] });
+  await publishRelease({ client, tagName: 'v5.1.42', params, assets, replaceExisting: true, beforePublish: async () => client.calls.push(['hook']) });
+  const order = kinds(client);
+  assert.ok(order.lastIndexOf('download') < order.indexOf('hook') && order.indexOf('hook') < order.indexOf('deleteRelease'));
+});
+
+test('replace: a failed verification never reaches beforePublish', async () => {
+  const old = { id: 7, draft: false, tag_name: 'v5.1.42', assets: [stored(70, { name: 'trivy-amd64.json', data: Buffer.from('old') })] };
+  const client = fakeClient({ releases: [old], corruptUploads: true });
+  let moved = false;
+  await assert.rejects(publishRelease({ client, tagName: 'v5.1.42', params, assets, replaceExisting: true, beforePublish: async () => { moved = true; } }));
+  assert.equal(moved, false);
+  assert.equal(kinds(client).includes('deleteRelease'), false);
+});
+
+test('replace: an identical published release does not move the tag', async () => {
+  const client = fakeClient({ releases: [{ id: 7, draft: false, tag_name: 'v5.1.42', assets: [stored(70, assets[0]), stored(71, assets[1])] }] });
+  let moved = false;
+  await publishRelease({ client, tagName: 'v5.1.42', params, assets, replaceExisting: true, beforePublish: async () => { moved = true; } });
+  assert.equal(moved, false);
+});
+
 test('published mismatch: controlled failure, nothing overwritten or deleted', async () => {
   const wrong = { ...stored(70, assets[0]), digest: digestOf(Buffer.from('other')) };
   const client = fakeClient({ releases: [{ id: 7, draft: false, tag_name: 'v5.1.42', assets: [wrong] }] });
@@ -215,7 +239,7 @@ test('workflow publishes only validated optional reports and renders unavailable
   });
   for (const raw of [null, '{invalid', valid]) {
     const client = fakeClient();
-    const env = { VERSION: '5.1.42', PROMOTE_LATEST: 'false' };
+    const env = { VERSION: '5.1.42', PROMOTE_LATEST: 'false', IMAGE_NAME: 'giiibates/unifi-os-server' };
     for (const arch of ['AMD64', 'ARM64']) {
       Object.assign(env, {
         [`TRIVY_${arch}_STATUS`]: 'ok', [`TRIVY_${arch}_CRITICAL`]: '0', [`TRIVY_${arch}_HIGH`]: '1',

@@ -162,7 +162,7 @@ if (method === 'DELETE') {
   process.exitCode = 1;
 }
 `, { mode: 0o755 });
-    const script = jobBody('prune-registry').split('        run: |\n')[1]
+    const script = jobBody('prune-registry').split('        run: |\n')[1].split('\n      # Idempotent')[0]
       .split('\n').map((line) => line.slice(10)).join('\n');
     const result = spawnSync('bash', ['-euo', 'pipefail', '-c', script], {
       encoding: 'utf8', timeout: 10000,
@@ -193,4 +193,45 @@ test('registry cleanup keeps an architecture tag when its digest changed or is n
       'https://hub.docker.com/v2/repositories/giiibates/unifi-os-server/tags/6.0.24-arm64/'
     ], scenario);
   }
+});
+
+const { pruneReplacedImage } = require('../.github/scripts/prune-replaced-image.js');
+const digest = (c) => `sha256:${c.repeat(64)}`;
+const registryClient = ({ tags, deleteStatus = {} }) => {
+  const deletes = [];
+  return {
+    deletes,
+    listTags: async () => Object.keys(tags),
+    getManifest: async (tag) => tags[tag] ? { status: 200, digest: tags[tag].digest, body: { manifests: tags[tag].children.map((d) => ({ digest: d })) } } : { status: 404 },
+    deleteManifest: async (d) => { deletes.push(d); return deleteStatus[d] || 202; }
+  };
+};
+test('replaced image: the old index and platforms go, anything a tag still references stays', async () => {
+  const client = registryClient({ tags: {
+    '5.1.42': { digest: digest('9'), children: [digest('3'), digest('4')] },
+    latest: { digest: digest('1'), children: [digest('2'), digest('5')] }
+  } });
+  const result = await pruneReplacedImage({ client, indexDigest: digest('1'), childDigests: [digest('2'), digest('5')] });
+  assert.deepEqual(client.deletes, []);
+  assert.equal(result.kept.length, 3);
+  const free = registryClient({ tags: { '5.1.42': { digest: digest('9'), children: [digest('3')] } } });
+  await pruneReplacedImage({ client: free, indexDigest: digest('1'), childDigests: [digest('2'), digest('3')] });
+  assert.deepEqual(free.deletes, [digest('1'), digest('2')]);
+});
+test('replaced image: already gone is success, every other status fails loudly', async () => {
+  const gone = registryClient({ tags: {}, deleteStatus: { [digest('1')]: 404 } });
+  await pruneReplacedImage({ client: gone, indexDigest: digest('1') });
+  const denied = registryClient({ tags: {}, deleteStatus: { [digest('1')]: 403 } });
+  await assert.rejects(pruneReplacedImage({ client: denied, indexDigest: digest('1') }), /HTTP 403/);
+  await assert.rejects(pruneReplacedImage({ client: registryClient({ tags: {} }), indexDigest: 'latest' }), /Invalid digest/);
+  const nothing = registryClient({ tags: {} });
+  await pruneReplacedImage({ client: nothing, indexDigest: '' });
+  assert.deepEqual(nothing.deletes, []);
+});
+test('prune-registry deletes the replaced image after the release and never for dev images', () => {
+  const prune = jobBody('prune-registry');
+  assert.match(prune, /needs\.create-manifest\.outputs\.dev_image != 'true' && needs\.create-manifest\.outputs\.replaced_index_digest != ''/);
+  assert.match(prune, /node \.github\/scripts\/prune-replaced-image\.js/);
+  const publish = jobBody('create-manifest').split('- name: Create and push manifest')[1];
+  assert.ok(publish.indexOf('does not point at the new platform digests') > publish.indexOf('docker manifest push "${MANIFEST_TAG}"'));
 });
