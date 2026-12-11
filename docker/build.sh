@@ -150,6 +150,12 @@ if [[ -z "${BUILD_DATE:-}" ]]; then
     BUILD_DATE=$(git -C "$REPO_ROOT" log -1 --format=%cI 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)
 fi
 
+# The commit of the checked-out source being built; the workflow checks it out into source/.
+if [[ -z "${VCS_REF:-}" ]]; then
+    VCS_REF=$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || true)
+fi
+[[ "$VCS_REF" =~ ^[0-9a-f]{7,40}$ ]] || VCS_REF="unknown"
+
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
@@ -1138,6 +1144,7 @@ build_runtime_image() {
         --build-arg "UOSSERVER_IMAGE=${uosserver_tag}" \
         --build-arg "APP_VERSION=${VERSION}" \
         --build-arg "BUILD_DATE=${BUILD_DATE}" \
+        --build-arg "VCS_REF=${VCS_REF}" \
         --build-context "diagnostics-pyz=${DIAGNOSTICS_PYZ_DIR}" \
         "$REPO_ROOT" >&2; then
         fatal "Failed to build runtime image"

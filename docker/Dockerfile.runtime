@@ -12,17 +12,20 @@ FROM ${UOSSERVER_IMAGE}
 ARG TARGETARCH
 ARG APP_VERSION
 ARG BUILD_DATE="unknown"
+ARG VCS_REF="unknown"
 
 RUN test -n "$APP_VERSION" && test "$APP_VERSION" != "dev"
 
 LABEL org.opencontainers.image.title="unifi-os-server" \
 	org.opencontainers.image.version=${APP_VERSION} \
 	org.opencontainers.image.created=${BUILD_DATE} \
+	org.opencontainers.image.revision=${VCS_REF} \
 	org.opencontainers.image.source="https://github.com/Gill-Bates/unifi-os-server" \
 	org.opencontainers.image.description="UniFi OS Server in Docker (${TARGETARCH})"
 
 # Environment variables for configuration
 ENV UOS_SERVER_VERSION="${APP_VERSION}"
+ENV UOS_BUILD_COMMIT="${VCS_REF}"
 ENV UOS_SHOW_JOURNAL="false"
 
 # Copy our entrypoint that configures the container before starting systemd
