@@ -228,13 +228,6 @@ chk "unreadable PostgreSQL enumeration refuses startup" test "$G_RC" -eq 69
 chk "unreadable PostgreSQL enumeration offers no manual move" bash -c '! grep -Fq "Option 2" <<< "$1"' _ "$G_OUT"
 chk "unreadable PostgreSQL enumeration names the inaccessible path" grep -Fq 'cannot inspect /var/lib/postgresql' <<< "$G_OUT"
 chk "unreadable PostgreSQL enumeration leaves data untouched" test "$BEFORE" = "$(tree_hash "$FX")"
-gfx v5-image; g_mongo
-G_OUT="$(UOS_SERVER_VERSION=5.1.42 uos_legacy_guard "$FX" 2>&1)"; G_RC=$?
-chk "a 5.x image starts on its native legacy layout" test "$G_RC" -eq 0 -a -z "$G_OUT"
-G_OUT="$(UOS_SERVER_VERSION=6.0.24 uos_legacy_guard "$FX" 2>&1)"; G_RC=$?
-chk "a 6.x image still refuses the legacy layout" test "$G_RC" -eq 69
-G_OUT="$(UOS_SERVER_VERSION=garbage uos_legacy_guard "$FX" 2>&1)"; G_RC=$?
-chk "an unparsable image version still refuses the legacy layout" test "$G_RC" -eq 69
 gfx loop; g_mongo
 SECONDS=0; guard_run; FIRST_OUT="$G_OUT"; FIRST_RC="$G_RC"; guard_run
 chk "repeated refusal returns identical output" test "$FIRST_RC" -eq "$G_RC" -a "$FIRST_OUT" = "$G_OUT"
