@@ -86,7 +86,7 @@ Image: [`giiibates/unifi-os-server`](https://hub.docker.com/r/giiibates/unifi-os
 
 | Tag | Moves | Use it for |
 |---|---|---|
-| `latest` | With each promoted release | Following upstream (the Compose default), major upgrades included |
+| `latest` | With each newest release | Following upstream (the Compose default), major upgrades included |
 | `<version>` | Never | Pinning an exact UniFi OS Server version |
 
 The release cleanup retains newly published version tags for rollback. It does not recreate image tags already removed from Docker Hub.
@@ -226,7 +226,21 @@ Release criteria. An image is published only when all of these hold on both `amd
 - the pushed digest carries exactly the image ID recorded by that passed gate, and the manifest step checks this again against the registry before it pushes anything;
 - both images carry the same diagnostics archive (equal sha256).
 
-`latest` is pushed only after the version manifest. A failure before that push leaves `latest` unchanged; a failure in the later GitHub Release job does not roll back Docker tags that were already published. Dispatch `03-docker-build.yml` with a `version` such as `5.1.42` (empty builds the newest stable version). The first job checks that Ubiquiti publishes this version with reachable x64 and arm64 installers and fails before any build otherwise. A version tag and a GitHub release that already exist are replaced, so repeating a dispatch ends in the same state. `latest` and the GitHub "latest release" move only when the built version is the newest stable version at Ubiquiti. This also applies to a major upgrade, so users of `latest` receive it with their next pull.
+CI release (`03-docker-build.yml`, started by hand or by the daily update check):
+
+```mermaid
+flowchart TD
+    A["Dispatch with version, e.g. 5.1.42 (empty = newest)"] --> B{"Version with x64 and arm64 installers at Ubiquiti?"}
+    B -->|No| X["Fail before any build"]
+    B -->|Yes| C["Build, gate and push both architectures"]
+    C --> D["Push version manifest; an existing tag is replaced"]
+    D --> E{"Newest stable version at Ubiquiti?"}
+    E -->|Yes| F["Move latest, major upgrades included"]
+    E -->|No| G["Keep latest"]
+    F --> H["Publish GitHub release; an existing one is replaced"]
+    G --> H
+    H --> I["Delete the replaced image unless another tag uses it"]
+```
 
 The extractor container runs the official installer non-interactively. The installer imports the internal `uosserver` image into Podman storage, the extractor exports it as `/output/uosserver.tar`, and `docker load` turns it into the base image for `Dockerfile.runtime`.
 
