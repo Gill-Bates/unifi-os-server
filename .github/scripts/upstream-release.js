@@ -31,7 +31,7 @@ function validateInstallerUrl(value, version, arch) {
 
 function selectRelease(payload, requestedVersion = '') {
   if (typeof requestedVersion !== 'string' || (requestedVersion !== '' && !VERSION_RE.test(requestedVersion))) {
-    throw new Error('Requested version must have three numeric components, for example 5.1.42');
+    throw new Error('Requested version must have three numeric components, for example 6.0.24');
   }
   if (!payload || !Array.isArray(payload.downloads)) throw new Error('Ubiquiti metadata has no downloads array');
   const releases = new Map();

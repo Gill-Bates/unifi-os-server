@@ -260,9 +260,8 @@ fi
 # here. /sbin/ubnt-tools reads them and unifi-core refuses to start without a
 # recognised model ("Unsupported console model: \"\"" in a crash loop).
 #
-# Up to 5.1.21 ubnt-tools derived the model as `cut -d. -f1 /usr/lib/version`,
-# so the version string alone was enough. Since 5.1.37 it reads /usr/lib/app_model
-# instead. Both are written from the same constant so they cannot drift apart.
+# ubnt-tools reads the model from /usr/lib/app_model; the /usr/lib/version prefix
+# carries the same constant so the two cannot drift apart.
 UOS_APP_MODEL="UOSSERVER"
 UOS_PRODUCT_NAME="UniFi OS Server"
 
@@ -376,7 +375,8 @@ if { [ -f "$SYS_VENDOR" ] && grep -qs "Synology" "$SYS_VENDOR"; } \
         log_info "Synology hardware detected via DMI, applying patches..."
     fi
 
-    # Set postgresql overrides for every detected cluster of every installed major (legacy: main).
+    # Set postgresql overrides for every detected cluster of every installed major.
+    # <major>-main is added only while no cluster of any major checked so far was found.
     PG_UNITS=()
     for pg_bin_path in /usr/lib/postgresql/*/bin/postgres; do
         [ -x "$pg_bin_path" ] || continue
