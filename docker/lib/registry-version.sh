@@ -6,10 +6,10 @@
 
 # Shared Docker Hub / OCI registry version-resolution helpers.
 #
-# Sourced by both docker/build.sh (local/CI build) and the create-manifest
-# job in .github/workflows/03-docker-build.yml (via bash --noprofile --norc
-# defaults: shell), so that "what is the currently published :latest
-# version" and "is candidate >= baseline" have exactly one implementation.
+# Sourced by docker/build.sh (local/CI build) and by the create-manifest job in
+# .github/workflows/03-docker-build.yml and the version check in
+# .github/workflows/02-check-updates.yml, so that "what is the currently published
+# :latest version" and "is candidate >= baseline" have exactly one implementation.
 #
 # Contract for callers:
 #   - This file only defines functions. It has no side effects on source

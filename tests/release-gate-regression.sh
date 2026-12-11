@@ -53,12 +53,9 @@ TEST_SIBLING_PID=$!
 INSTALLER_PID="$TEST_INSTALLER_PID"
 stop_installer
 chk "extractor stop clears only its owned pid" test -z "$INSTALLER_PID"
-if wait "$TEST_INSTALLER_PID" 2>/dev/null; then
-    INSTALLER_WAIT_RC=0
-else
-    INSTALLER_WAIT_RC=$?
-fi
-chk "extractor stop reaps its child" test "$INSTALLER_WAIT_RC" -eq 127
+# A zombie still answers kill -0, so a gone pid proves the child was reaped; wait's status for a
+# reaped pid differs between bash versions (127 on 5.3, the saved status on 5.2).
+chk "extractor stop reaps its child" bash -c '! kill -0 "$1" 2>/dev/null' _ "$TEST_INSTALLER_PID"
 chk "extractor stop leaves unrelated child alive" kill -0 "$TEST_SIBLING_PID"
 kill -TERM "$TEST_SIBLING_PID" 2>/dev/null || true
 wait "$TEST_SIBLING_PID" 2>/dev/null || true

@@ -819,11 +819,11 @@ jobs:
             if (!version) {
               throw new Error('VERSION is empty - cannot create release');
             }
-            const imageName = 'giiibates/unifi-os-server';
+            const imageName = process.env.IMAGE_NAME;
             const releaseName = 'UniFi OS Server ' + version;
             const runId = context.runId;
             const runUrl = `https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${runId}`;
-            const downloadApiUrl = 'https://download.svc.ui.com/v1/downloads/products/slugs/unifi-os-server';
+            const { DOWNLOAD_API_URL: downloadApiUrl } = require('./.github/scripts/upstream-release.js');
             const defaultReleaseNotesUrl = defaultNotesUrl(version);
             const externalTimeoutMs = 15000;
 

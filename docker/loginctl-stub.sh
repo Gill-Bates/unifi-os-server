@@ -25,10 +25,7 @@ assert_valid_user() {
             exit 1
             ;;
         *..*)
-            # Dotdot — redundant to the slash check above (traversal requires a
-            # slash), but kept as explicit belt-and-suspenders for "." / ".."
-            # edge cases: touch "/var/lib/systemd/linger/." silently touches the
-            # directory, which is wrong even though it is not a security issue.
+            # A slash-free ".." would still address the parent of the linger directory.
             echo "loginctl stub: invalid user (dotdot): $1" >&2
             exit 1
             ;;

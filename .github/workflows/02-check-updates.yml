@@ -17,9 +17,6 @@ on:
           - 'false'
           - 'true'
 
-env:
-  DOWNLOAD_API_URL: "https://download.svc.ui.com/v1/downloads/products/slugs/unifi-os-server"
-
 permissions:
   contents: read # Default read-only; trigger-build escalates actions:write locally.
 
@@ -68,87 +65,10 @@ jobs:
           fi
           echo "version=$CURRENT_VERSION" >> "$GITHUB_OUTPUT"
 
-      - name: Fetch latest version from Ubiquiti API
+      # The same resolver 03-docker-build.yml uses, so both workflows agree on what the newest release is.
+      - name: Resolve the newest release at Ubiquiti
         id: latest
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-
-          write_output() {
-            local key="$1"
-            local value="$2"
-
-            if [[ "$value" == *$'\n'* || "$value" == *$'\r'* ]]; then
-              echo "::error::Invalid multiline output for $key"
-              exit 1
-            fi
-
-            printf '%s=%s\n' "$key" "$value" >> "$GITHUB_OUTPUT"
-          }
-
-          echo "Fetching from $DOWNLOAD_API_URL"
-
-          if ! RESPONSE=$(curl --fail --silent --show-error --location \
-            --connect-timeout 10 \
-            --max-time 30 \
-            --retry 3 \
-            --retry-all-errors \
-            "$DOWNLOAD_API_URL"); then
-            echo "::error::Ubiquiti API request failed; no version decision possible"
-            exit 1
-          fi
-
-          if ! jq -e '.downloads | type == "array"' >/dev/null <<< "$RESPONSE"; then
-            echo "::error::Unexpected Ubiquiti API response format"
-            exit 1
-          fi
-
-          LATEST_ROW=$(
-            jq -r '
-              .downloads
-              | map(select(.name | test("Linux.*(x64|arm64)"; "i")))
-              | group_by(.version)
-              | map({
-                  version: .[0].version,
-                  x64: (map(select(.name | test("Linux.*x64"; "i")))[0].file_url // ""),
-                  arm64: (map(select(.name | test("Linux.*arm64"; "i")))[0].file_url // "")
-                })
-              | map(select(.x64 != "" and .arm64 != ""))
-              | .[]
-              | [.version, .x64, .arm64]
-              | @tsv
-            ' <<< "$RESPONSE" | sort -t $'\t' -k1,1V | tail -1
-          )
-
-          if [[ -z "$LATEST_ROW" ]]; then
-            echo "::error::No complete x64/arm64 Linux release found in Ubiquiti API response"
-            exit 1
-          fi
-
-          IFS=$'\t' read -r VERSION URL_X64 URL_ARM64 <<< "$LATEST_ROW"
-
-          [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+){2,3}$ ]] || {
-            echo "::error::Invalid version: $VERSION"
-            exit 1
-          }
-
-          [[ "$URL_X64" =~ ^https://[^[:space:]]+$ ]] || {
-            echo "::error::Invalid x64 URL"
-            exit 1
-          }
-
-          [[ "$URL_ARM64" =~ ^https://[^[:space:]]+$ ]] || {
-            echo "::error::Invalid arm64 URL"
-            exit 1
-          }
-
-          echo "Found version: $VERSION"
-          echo "Found x64 URL: $URL_X64"
-          echo "Found arm64 URL: $URL_ARM64"
-
-          write_output version "$VERSION"
-          write_output url_x64 "$URL_X64"
-          write_output url_arm64 "$URL_ARM64"
+        run: node .github/scripts/upstream-release.js
 
       - name: Compare versions
         id: check

@@ -12,7 +12,7 @@ UOS_LG_EX_REFUSED=69
 
 _uos_lg_has_wiredtiger() {
     local file
-    for file in "$1"/WiredTiger "$1"/WiredTiger.turtle "$1"/_mdb_catalog.wt "$1"/*.wt; do
+    for file in "$1"/WiredTiger "$1"/WiredTiger.turtle "$1"/*.wt; do
         [ -f "$file" ] && return 0
     done
     return 1

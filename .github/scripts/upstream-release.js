@@ -21,8 +21,8 @@ function validateInstallerUrl(value, version, arch) {
   const url = new URL(value);
   const versionToken = version.replaceAll('.', '\\.');
   const installerToken = new RegExp(`(?:^|/)unifi-os-server/[^/]*linux-${arch}-${versionToken}(?:-|$)`, 'i');
-  if (url.pathname.split('/').some((part) => part === '.' || part === '..') || !installerToken.test(url.pathname) ||
-      value.split('/').some((part) => part === '.' || part === '..')) {
+  // URL parsing resolves dot segments, so they are rejected on the raw value.
+  if (!installerToken.test(url.pathname) || value.split('/').some((part) => part === '.' || part === '..')) {
     throw error();
   }
   return value;
@@ -85,4 +85,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { selectRelease, resolveRelease };
+module.exports = { DOWNLOAD_API_URL, selectRelease, resolveRelease };
