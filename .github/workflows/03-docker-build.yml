@@ -29,14 +29,6 @@ on:
         options:
           - 'true'
           - 'false'
-      dev_image:
-        description: 'Create Dev Image'
-        required: false
-        default: 'false'
-        type: choice
-        options:
-          - 'false'
-          - 'true'
 env:
   REGISTRY: docker.io
   IMAGE_NAME: giiibates/unifi-os-server
@@ -530,7 +522,6 @@ jobs:
     outputs:
       version: ${{ steps.manifest.outputs.version }}
       promote_latest: ${{ steps.manifest.outputs.promote_latest }}
-      dev_image: ${{ steps.manifest.outputs.dev_image }}
       replaced_index_digest: ${{ steps.manifest.outputs.replaced_index_digest }}
       replaced_child_digests: ${{ steps.manifest.outputs.replaced_child_digests }}
     permissions:
@@ -555,7 +546,6 @@ jobs:
       - name: Create and push manifest
         id: manifest
         env:
-          INPUT_DEV_IMAGE: ${{ github.event.inputs.dev_image }}
           UPSTREAM_LATEST_VERSION: ${{ needs.resolve-upstream.outputs.latest_version }}
           AMD_DIGEST: ${{ needs.build-results.outputs.image_digest_amd64 }}
           ARM_DIGEST: ${{ needs.build-results.outputs.image_digest_arm64 }}
@@ -569,7 +559,6 @@ jobs:
           source "${GITHUB_WORKSPACE}/docker/lib/registry-version.sh"
 
           VERSION="${BUILT_VERSION}"
-          DEV_IMAGE="${INPUT_DEV_IMAGE:-false}"
           # IMAGE_NAME (env, repo-wide) is already a Docker Hub "namespace/repo"
           # path here, but run it through docker_hub_repo_path for the same
           # normalization docker/build.sh applies (e.g. an implicit "library/"
@@ -623,14 +612,7 @@ jobs:
           done
           PROMOTE_LATEST=true
 
-          # Dev image: tag as :dev, never promote latest, skip version check
-          if [[ "$DEV_IMAGE" == "true" ]]; then
-            PROMOTE_LATEST=false
-            MANIFEST_TAG="${IMAGE_NAME}:dev"
-            echo "Dev image mode: tagging as :dev, skipping latest promotion and version guard"
-          else
-            MANIFEST_TAG="${IMAGE_NAME}:${VERSION}"
-          fi
+          MANIFEST_TAG="${IMAGE_NAME}:${VERSION}"
 
           # latest only ever points at the newest stable version at Ubiquiti, major upgrades included.
           if [[ "$PROMOTE_LATEST" == "true" && "$VERSION" != "$UPSTREAM_LATEST_VERSION" ]]; then
@@ -665,43 +647,41 @@ jobs:
           echo "Promote latest: ${PROMOTE_LATEST}"
 
           # An existing version tag is replaced by the push; the same platform
-          # digests make a retry an idempotent success. :dev moves by design.
+          # digests make a retry an idempotent success.
           PUSH_PRIMARY=true
           REPLACED_INDEX_DIGEST=""
           REPLACED_CHILD_DIGESTS=""
-          if [[ "$DEV_IMAGE" != "true" ]]; then
-            INSPECT_ERR="$(mktemp)"
-            OLD_BODY="$(mktemp)"
-            trap 'rm -f "${INSPECT_ERR}" "${OLD_BODY}"' EXIT
-            if EXISTING_RAW="$(docker buildx imagetools inspect --raw "${MANIFEST_TAG}" 2>"${INSPECT_ERR}")"; then
-              EXISTING_DIGESTS="$(jq -r '[.manifests[]? | select(.platform.os != "unknown") | .digest] | sort | .[]' <<< "${EXISTING_RAW}")" || {
-                echo "Existing ${MANIFEST_TAG} could not be parsed; refusing to overwrite it." >&2
-                exit 1
-              }
-              EXPECTED_DIGESTS="$(printf '%s\n%s\n' "$AMD_DIGEST" "$ARM_DIGEST" | sort)"
-              if [[ "$EXISTING_DIGESTS" == "$EXPECTED_DIGESTS" ]]; then
-                echo "${MANIFEST_TAG} already exists with the same platform digests; nothing to push."
-                PUSH_PRIMARY=false
-              else
-                echo "::notice title=tag replaced::${MANIFEST_TAG} is replaced (previous platform digests: ${EXISTING_DIGESTS//$'\n'/ })"
-                # Record the old objects now; prune-registry deletes them after the release, once nothing references them.
-                curl -fsS --connect-timeout 10 --max-time 30 -o "${OLD_BODY}" \
-                  -H "Authorization: Bearer ${REGISTRY_TOKEN}" \
-                  -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json' \
-                  "https://registry-1.docker.io/v2/${IMAGE_NAME}/manifests/${VERSION}" \
-                  || { echo "Could not read the manifest of ${MANIFEST_TAG} that is being replaced" >&2; exit 1; }
-                REPLACED_INDEX_DIGEST="sha256:$(sha256sum "${OLD_BODY}" | cut -d' ' -f1)"
-                REPLACED_CHILD_DIGESTS="$(jq -r --arg a "$AMD_DIGEST" --arg b "$ARM_DIGEST" \
-                  '[.manifests[]?.digest | select(. != $a and . != $b)] | .[]' "${OLD_BODY}")" \
-                  || { echo "The manifest of ${MANIFEST_TAG} that is being replaced could not be parsed" >&2; exit 1; }
-              fi
-            elif grep -qiE 'not found|manifest unknown|404' "${INSPECT_ERR}"; then
-              echo "${MANIFEST_TAG} does not exist yet."
-            else
-              echo "Could not determine whether ${MANIFEST_TAG} exists:" >&2
-              cat "${INSPECT_ERR}" >&2
+          INSPECT_ERR="$(mktemp)"
+          OLD_BODY="$(mktemp)"
+          trap 'rm -f "${INSPECT_ERR}" "${OLD_BODY}"' EXIT
+          if EXISTING_RAW="$(docker buildx imagetools inspect --raw "${MANIFEST_TAG}" 2>"${INSPECT_ERR}")"; then
+            EXISTING_DIGESTS="$(jq -r '[.manifests[]? | select(.platform.os != "unknown") | .digest] | sort | .[]' <<< "${EXISTING_RAW}")" || {
+              echo "Existing ${MANIFEST_TAG} could not be parsed; refusing to overwrite it." >&2
               exit 1
+            }
+            EXPECTED_DIGESTS="$(printf '%s\n%s\n' "$AMD_DIGEST" "$ARM_DIGEST" | sort)"
+            if [[ "$EXISTING_DIGESTS" == "$EXPECTED_DIGESTS" ]]; then
+              echo "${MANIFEST_TAG} already exists with the same platform digests; nothing to push."
+              PUSH_PRIMARY=false
+            else
+              echo "::notice title=tag replaced::${MANIFEST_TAG} is replaced (previous platform digests: ${EXISTING_DIGESTS//$'\n'/ })"
+              # Record the old objects now; prune-registry deletes them after the release, once nothing references them.
+              curl -fsS --connect-timeout 10 --max-time 30 -o "${OLD_BODY}" \
+                -H "Authorization: Bearer ${REGISTRY_TOKEN}" \
+                -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json' \
+                "https://registry-1.docker.io/v2/${IMAGE_NAME}/manifests/${VERSION}" \
+                || { echo "Could not read the manifest of ${MANIFEST_TAG} that is being replaced" >&2; exit 1; }
+              REPLACED_INDEX_DIGEST="sha256:$(sha256sum "${OLD_BODY}" | cut -d' ' -f1)"
+              REPLACED_CHILD_DIGESTS="$(jq -r --arg a "$AMD_DIGEST" --arg b "$ARM_DIGEST" \
+                '[.manifests[]?.digest | select(. != $a and . != $b)] | .[]' "${OLD_BODY}")" \
+                || { echo "The manifest of ${MANIFEST_TAG} that is being replaced could not be parsed" >&2; exit 1; }
             fi
+          elif grep -qiE 'not found|manifest unknown|404' "${INSPECT_ERR}"; then
+            echo "${MANIFEST_TAG} does not exist yet."
+          else
+            echo "Could not determine whether ${MANIFEST_TAG} exists:" >&2
+            cat "${INSPECT_ERR}" >&2
+            exit 1
           fi
 
           # docker manifest rm only clears the local cache, never the published tag.
@@ -715,7 +695,7 @@ jobs:
             docker manifest push "${MANIFEST_TAG}" || { echo "Manifest push failed: ${MANIFEST_TAG}" >&2; exit 1; }
           fi
 
-          if [[ "$PUSH_PRIMARY" == "true" && "$DEV_IMAGE" != "true" ]]; then
+          if [[ "$PUSH_PRIMARY" == "true" ]]; then
             # The tag must point at the new platform digests before anything old may be deleted.
             PUSHED_DIGESTS="$(docker buildx imagetools inspect --raw "${MANIFEST_TAG}" \
               | jq -r '[.manifests[]? | select(.platform.os != "unknown") | .digest] | sort | .[]')" \
@@ -742,7 +722,6 @@ jobs:
           {
             echo "version=${VERSION}"
             echo "promote_latest=${PROMOTE_LATEST}"
-            echo "dev_image=${DEV_IMAGE}"
             echo "replaced_index_digest=${REPLACED_INDEX_DIGEST}"
             echo "replaced_child_digests=${REPLACED_CHILD_DIGESTS//$'\n'/ }"
           } >> "$GITHUB_OUTPUT"
@@ -751,7 +730,7 @@ jobs:
     name: Create GitHub Release
     timeout-minutes: 15
     needs: [build-results, create-manifest]
-    if: always() && needs.build-results.result == 'success' && needs.create-manifest.result == 'success' && github.event.inputs.push != 'false' && github.event.inputs.dev_image != 'true'
+    if: always() && needs.build-results.result == 'success' && needs.create-manifest.result == 'success' && github.event.inputs.push != 'false'
     concurrency:
       group: docker-hub-publish
       cancel-in-progress: false
@@ -1040,7 +1019,7 @@ jobs:
     # Own job so a slow or failing prune can neither delay nor block the release.
     timeout-minutes: 20
     needs: [build-results, create-manifest, create-release]
-    if: always() && needs.create-manifest.result == 'success' && github.event.inputs.push != 'false' && (needs.create-release.result == 'success' || (github.event.inputs.dev_image == 'true' && needs.create-release.result == 'skipped'))
+    if: always() && needs.create-manifest.result == 'success' && github.event.inputs.push != 'false' && needs.create-release.result == 'success'
     # Same group as the publish jobs: a prune never overlaps a manifest push or another prune.
     concurrency:
       group: docker-hub-publish
@@ -1065,13 +1044,10 @@ jobs:
           VERSION: ${{ needs.build-results.outputs.version }}
           AMD_DIGEST: ${{ needs.build-results.outputs.image_digest_amd64 }}
           ARM_DIGEST: ${{ needs.build-results.outputs.image_digest_arm64 }}
-          DEV_IMAGE: ${{ needs.create-manifest.outputs.dev_image }}
         run: |
           fail() { echo "$*" >&2; exit 1; }
 
           [[ -n "$VERSION" ]] || fail "Missing version output"
-          RUN_TAG="$VERSION"
-          [[ "$DEV_IMAGE" != "true" ]] || RUN_TAG="dev"
 
           NAMESPACE="${IMAGE_NAME%%/*}"
           REPO="${IMAGE_NAME#*/}"
@@ -1129,9 +1105,9 @@ jobs:
               echo "::warning::${tag} is not the image this run pushed (HTTP ${GET_STATUS}); keeping it"
               return 0
             fi
-            registry_get "${RUN_TAG}" "${tmpdir}/run.json"
+            registry_get "${VERSION}" "${tmpdir}/run.json"
             if [[ "$GET_STATUS" != "200" ]] || ! jq -e --arg d "$pushed" '[.manifests[]?.digest] | index($d) != null' "${tmpdir}/run.json" > /dev/null; then
-              echo "::warning::${RUN_TAG} does not reference ${pushed}; keeping ${tag}"
+              echo "::warning::${VERSION} does not reference ${pushed}; keeping ${tag}"
               return 0
             fi
             status="$(
@@ -1151,7 +1127,7 @@ jobs:
 
       # Idempotent: an image that is already gone counts as success; any other API error fails the step.
       - name: Delete the image replaced by this run
-        if: needs.create-manifest.outputs.dev_image != 'true' && needs.create-manifest.outputs.replaced_index_digest != ''
+        if: needs.create-manifest.outputs.replaced_index_digest != ''
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}

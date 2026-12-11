@@ -161,7 +161,7 @@ if (method === 'DELETE') {
       encoding: 'utf8', timeout: 10000,
       env: { ...process.env, PATH: directory + path.delimiter + process.env.PATH, TMPDIR: directory,
         CLEANUP_CALLS: calls, CLEANUP_SCENARIO: scenario, DOCKERHUB_USERNAME: 'test-user', DOCKERHUB_TOKEN: 'test-token',
-        IMAGE_NAME: 'giiibates/unifi-os-server', VERSION: '6.0.24', DEV_IMAGE: 'false', AMD_DIGEST: sha('a'), ARM_DIGEST: sha('b') }
+        IMAGE_NAME: 'giiibates/unifi-os-server', VERSION: '6.0.24', AMD_DIGEST: sha('a'), ARM_DIGEST: sha('b') }
     });
     assert.ifError(result.error);
     assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -221,9 +221,9 @@ test('replaced image: already gone is success, every other status fails loudly',
   await pruneReplacedImage({ client: nothing, indexDigest: '' });
   assert.deepEqual(nothing.deletes, []);
 });
-test('prune-registry deletes the replaced image after the release and never for dev images', () => {
+test('prune-registry deletes the replaced image after the release', () => {
   const prune = jobBody('prune-registry');
-  assert.match(prune, /needs\.create-manifest\.outputs\.dev_image != 'true' && needs\.create-manifest\.outputs\.replaced_index_digest != ''/);
+  assert.match(prune, /if: needs\.create-manifest\.outputs\.replaced_index_digest != ''/);
   assert.match(prune, /node \.github\/scripts\/prune-replaced-image\.js/);
   const publish = jobBody('create-manifest').split('- name: Create and push manifest')[1];
   assert.ok(publish.indexOf('does not point at the new platform digests') > publish.indexOf('docker manifest push "${MANIFEST_TAG}"'));
