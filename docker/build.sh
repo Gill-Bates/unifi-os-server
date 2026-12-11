@@ -328,8 +328,13 @@ capture_gate_evidence() {
             timeout 10 docker exec "$container_name" grep -E '^(Uid|Gid):' "/proc/${pid}/status" 2>&1 || true
         done
     } > "${prefix}-notify-uids.txt" 2>&1 || true
-    timeout 40 docker exec "$container_name" healthcheck > "${prefix}-healthcheck.txt" 2>&1
-    printf 'exit code: %s\n' "$?" >> "${prefix}-healthcheck.txt" || true
+    local healthcheck_rc
+    if timeout 40 docker exec "$container_name" healthcheck > "${prefix}-healthcheck.txt" 2>&1; then
+        healthcheck_rc=0
+    else
+        healthcheck_rc=$?
+    fi
+    printf 'exit code: %s\n' "$healthcheck_rc" >> "${prefix}-healthcheck.txt" || true
 }
 # Read-only PostgreSQL layout of the image: which clusters exist, who owns them, their ports and
 # which clients are connected. Settles which cluster the UniFi services use.

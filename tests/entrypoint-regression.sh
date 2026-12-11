@@ -245,29 +245,50 @@ ln -s "$SYSTEM_CANARY" "$SYSTEM_FILE.tmp"
 SYSTEM_INODE="$(stat -c '%i' "$SYSTEM_FILE")"
 SYSTEM_MODE="$(stat -c '%a' "$SYSTEM_FILE")"
 SYSTEM_OWNER="$(stat -c '%u:%g' "$SYSTEM_FILE")"
+no_system_ip_staging_files() {
+    local staged
+    staged="$(find "$1" -maxdepth 1 -name 'system.properties.tmp.*' -print -quit)" || return 1
+    [ -z "$staged" ]
+}
 system_ip_keeps_inode() { grep -Fxq 'system_ip=192.0.2.2' "$SYSTEM_FILE" && [ "$(stat -c '%i' "$SYSTEM_FILE")" = "$SYSTEM_INODE" ]; }
 system_properties_keep_metadata() {
     [ "$(stat -c '%u:%g' "$SYSTEM_FILE")" = "$SYSTEM_OWNER" ] && [ "$(stat -c '%a' "$SYSTEM_FILE")" = "$SYSTEM_MODE" ]
 }
-update_system_ip_property "$SYSTEM_FILE" 192.0.2.2
+SYSTEM_SED_BIN="$WORK/system-properties-sed-bin"; mkdir -p "$SYSTEM_SED_BIN"
+SYSTEM_STAGE_MODE="$WORK/system-properties-stage-mode"
+cat > "$SYSTEM_SED_BIN/sed" <<'SED_CHECK'
+#!/bin/sh
+source_file=""
+for arg do source_file="$arg"; done
+parent="${source_file%/*}"
+base="${source_file##*/}"
+staged="$(find "$parent" -maxdepth 1 -type f -name "$base.tmp.*" -print -quit)" || exit 73
+[ -n "$staged" ] || exit 73
+stat -c '%a' "$staged" > "$STAGE_MODE_FILE" || exit 73
+exec /bin/sed "$@"
+SED_CHECK
+chmod +x "$SYSTEM_SED_BIN/sed"
+PATH="$SYSTEM_SED_BIN:$PATH" STAGE_MODE_FILE="$SYSTEM_STAGE_MODE" \
+    update_system_ip_property "$SYSTEM_FILE" 192.0.2.2
 chk "system IP update leaves a planted fixed-name symlink and target untouched" test -L "$SYSTEM_FILE.tmp" -a "$(cat "$SYSTEM_CANARY")" = 'canary remains intact'
 chk "system IP update writes the value through the original inode" system_ip_keeps_inode
 chk "system IP update preserves owner and mode" system_properties_keep_metadata
-chk "system IP update removes its randomized staging file" bash -c '! find "$1" -maxdepth 1 -name "system.properties.tmp.*" -print -quit | grep -q .' _ "$SYSTEM_FIX"
+chk "system IP update stages with mode 600" grep -Fxq 600 "$SYSTEM_STAGE_MODE"
+chk "system IP update removes its randomized staging file" no_system_ip_staging_files "$SYSTEM_FIX"
 
 printf 'system_ip=192.0.2.1\nother=value\n' > "$SYSTEM_FILE"
 SYSTEM_BEFORE="$(cat "$SYSTEM_FILE")"
 no_system_ip_update() { ! update_system_ip_property "$1" "$2"; }
-sed() { return 73; }
-chk "system IP update reports a staging error" no_system_ip_update "$SYSTEM_FILE" 192.0.2.2
-unset -f sed
+SYSTEM_STAGE_FAIL_BIN="$WORK/system-properties-stage-fail-bin"; mkdir -p "$SYSTEM_STAGE_FAIL_BIN"
+printf '#!/bin/sh\nexit 73\n' > "$SYSTEM_STAGE_FAIL_BIN/sed"; chmod +x "$SYSTEM_STAGE_FAIL_BIN/sed"
+PATH="$SYSTEM_STAGE_FAIL_BIN:$PATH" chk "system IP update reports a staging error" no_system_ip_update "$SYSTEM_FILE" 192.0.2.2
 chk "staging failure leaves original properties unchanged" test "$(cat "$SYSTEM_FILE")" = "$SYSTEM_BEFORE"
-chk "staging failure cleans its randomized file" bash -c '! find "$1" -maxdepth 1 -name "system.properties.tmp.*" -print -quit | grep -q .' _ "$SYSTEM_FIX"
+chk "staging failure cleans its randomized file" no_system_ip_staging_files "$SYSTEM_FIX"
 
-cat() { return 73; }
-chk "system IP update reports a publish error" no_system_ip_update "$SYSTEM_FILE" 192.0.2.2
-unset -f cat
-chk "publish failure cleans its randomized file" bash -c '! find "$1" -maxdepth 1 -name "system.properties.tmp.*" -print -quit | grep -q .' _ "$SYSTEM_FIX"
+SYSTEM_PUBLISH_FAIL_BIN="$WORK/system-properties-publish-fail-bin"; mkdir -p "$SYSTEM_PUBLISH_FAIL_BIN"
+printf '#!/bin/sh\nexit 73\n' > "$SYSTEM_PUBLISH_FAIL_BIN/cat"; chmod +x "$SYSTEM_PUBLISH_FAIL_BIN/cat"
+PATH="$SYSTEM_PUBLISH_FAIL_BIN:$PATH" chk "system IP update reports a publish error" no_system_ip_update "$SYSTEM_FILE" 192.0.2.2
+chk "publish failure cleans its randomized file" no_system_ip_staging_files "$SYSTEM_FIX"
 chk "publish failure keeps the original inode, owner and mode" system_properties_keep_metadata
 
 printf '%s passed, %s failed\n' "$N_PASS" "$N_FAIL"
