@@ -86,7 +86,7 @@ Image: [`giiibates/unifi-os-server`](https://hub.docker.com/r/giiibates/unifi-os
 
 | Tag | Moves | Use it for |
 |---|---|---|
-| `latest` | With each promoted release | Following upstream (the Compose default). A major upgrade is withheld from `latest` until the maintainer promotes it |
+| `latest` | With each promoted release | Following upstream (the Compose default), major upgrades included |
 | `<version>` | Never | Pinning an exact UniFi OS Server version |
 
 The release cleanup retains newly published version tags for rollback. It does not recreate image tags already removed from Docker Hub.
@@ -226,7 +226,7 @@ Release criteria. An image is published only when all of these hold on both `amd
 - the pushed digest carries exactly the image ID recorded by that passed gate, and the manifest step checks this again against the registry before it pushes anything;
 - both images carry the same diagnostics archive (equal sha256).
 
-`latest` is pushed only after the version manifest. A failure before that push leaves `latest` unchanged; a failure in the later GitHub Release job does not roll back Docker tags that were already published. Dispatch `03-docker-build.yml` with a `version` such as `5.1.42` (empty builds the newest stable version). The first job checks that Ubiquiti publishes this version with reachable x64 and arm64 installers and fails before any build otherwise. A version tag and a GitHub release that already exist are replaced, so repeating a dispatch ends in the same state. `latest` and the GitHub "latest release" move only when the built version is the newest stable version at Ubiquiti. The daily update check dispatches `promote_latest=auto`: minor updates are promoted automatically, while a major upgrade (higher major than the version behind `latest`) is published as its version tag only. Dispatch with `promote_latest=true` to promote it after review; `false` never promotes.
+`latest` is pushed only after the version manifest. A failure before that push leaves `latest` unchanged; a failure in the later GitHub Release job does not roll back Docker tags that were already published. Dispatch `03-docker-build.yml` with a `version` such as `5.1.42` (empty builds the newest stable version). The first job checks that Ubiquiti publishes this version with reachable x64 and arm64 installers and fails before any build otherwise. A version tag and a GitHub release that already exist are replaced, so repeating a dispatch ends in the same state. `latest` and the GitHub "latest release" move only when the built version is the newest stable version at Ubiquiti. This also applies to a major upgrade, so users of `latest` receive it with their next pull.
 
 The extractor container runs the official installer non-interactively. The installer imports the internal `uosserver` image into Podman storage, the extractor exports it as `/output/uosserver.tar`, and `docker load` turns it into the base image for `Dockerfile.runtime`.
 

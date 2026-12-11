@@ -33,15 +33,6 @@ version_ge() {
     [[ "$(printf '%s\n%s\n' "$baseline" "$candidate" | sort -V | tail -n 1)" == "$candidate" ]]
 }
 
-# version_is_major_upgrade CANDIDATE BASELINE
-# Returns success if CANDIDATE has a higher major component than BASELINE (an empty BASELINE has none).
-version_is_major_upgrade() {
-    local candidate="$1"
-    local baseline="$2"
-    [[ -n "$baseline" ]] || return 1
-    (( 10#${candidate%%.*} > 10#${baseline%%.*} ))
-}
-
 # docker_hub_repo_path IMAGE_NAME
 # Normalizes an image reference to a Docker-Hub-style "namespace/repo" path.
 # Prints the normalized path on stdout.

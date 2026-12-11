@@ -300,11 +300,11 @@ For multi-architecture builds:
 - the multi-arch manifest must be created only after all architecture builds succeed
 - manifest creation errors must not be ignored
 - `latest` must only be updated after the versioned manifest is successfully pushed
-- an existing version manifest is replaced only with `force_retag=true`; without it, an existing `<version>` tag with different platform digests fails the run, and one with the same digests is an idempotent success
+- an existing `<version>` tag with different platform digests is replaced and the replaced image is deleted unless another tag still references it; one with the same digests is an idempotent success
 - the manifest references the architecture images by the digests this run pushed, not by tag, because the architecture tags are written outside the publish group
 - the manifest job keeps the architecture tags when it fails, so "Re-run failed jobs" can retry it
 - `latest` may move only to the currently selected production release (see [Release Discovery Rules](#release-discovery-rules)) and must never move backward; a manually requested build of an older version must not promote it
-- automatic promotion keeps `latest` on its current version when publishing a major upgrade. Use `promote_latest=true` to promote the reviewed major upgrade explicitly
+- `latest` follows the newest stable Ubiquiti version automatically, major upgrades included; there is no manual promotion switch
 - local and CI builds must not silently mix versions
 
 Architecture tags should follow this pattern:

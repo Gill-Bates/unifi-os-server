@@ -399,16 +399,11 @@ chk "persistence: an unknown server directory before the recreate closes the gat
 chk "persistence: an unknown server directory after the recreate closes the gate" test -n "$(pm "$EV" "${EV}server=mongodb unknown"$'\n')"
 chk "persistence: resolved servers keep the gate open" test -z "$(pm "${EV}server=mongodb /data/unifi/data/db"$'\n' "${EV}server=mongodb /data/unifi/data/db"$'\n')"
 
-# --- digest binding and major-upgrade detection -------------------------------
+# --- digest binding ------------------------------------------------------------
 # shellcheck source=../docker/lib/registry-version.sh
 source "$REPO/docker/lib/registry-version.sh"
 gate_json="$(gate_result_json arm64 6.0.1 "sha256:$(printf 'a%.0s' {1..64})" "$(printf 'b%.0s' {1..64})")"
 chk "gate_result_json: records a pass bound to the image ID" bash -c "jq -e '.result == \"passed\" and .arch == \"arm64\" and .version == \"6.0.1\" and .image_id == \"sha256:\" + (\"a\" * 64) and .diagnostics_pyz_sha256 == (\"b\" * 64)' <<<\"\$1\" >/dev/null" _ "$gate_json"
-chk "major upgrade: 5.1.42 -> 6.0.1 is detected" version_is_major_upgrade 6.0.1 5.1.42
-chk "major upgrade: 5.2.0 -> 5.1.42 is a minor update" bash -c "source '$REPO/docker/lib/registry-version.sh'; ! version_is_major_upgrade 5.2.0 5.1.42"
-chk "major upgrade: 10.0.1 over 9.9.9 compares numerically" version_is_major_upgrade 10.0.1 9.9.9
-chk "major upgrade: no published latest is not an upgrade" bash -c "source '$REPO/docker/lib/registry-version.sh'; ! version_is_major_upgrade 6.0.1 ''"
-chk "major upgrade: a lower major is not an upgrade" bash -c "source '$REPO/docker/lib/registry-version.sh'; ! version_is_major_upgrade 5.1.42 6.0.1"
 # --- build.sh publish path: latest is never pushed, manifests come from pushed digests ------
 pub_calls() {  # pub_calls <digest...>: runs publish_manifests with a recording docker mock
     local fn

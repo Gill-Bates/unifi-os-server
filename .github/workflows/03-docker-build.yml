@@ -17,7 +17,7 @@ on:
           - 'true'
           - 'false'
       version:
-        description: 'UniFi OS Server version to build, for example 5.1.42. It must exist at Ubiquiti with x64 and arm64 installers; an already published image and release for it are replaced. Empty builds the newest stable version.'
+        description: 'Version, e.g. 5.1.42; empty = newest. Existing image and release are replaced.'
         required: false
         default: ''
         type: string
@@ -27,15 +27,6 @@ on:
         default: 'false'
         type: choice
         options:
-          - 'true'
-          - 'false'
-      promote_latest:
-        description: 'Update Docker latest and mark the release latest, only when the built version is the newest stable version at Ubiquiti. auto holds back a major upgrade of latest; true also promotes it after you reviewed the build; false never promotes.'
-        required: false
-        default: 'auto'
-        type: choice
-        options:
-          - 'auto'
           - 'true'
           - 'false'
       dev_image:
@@ -564,7 +555,6 @@ jobs:
       - name: Create and push manifest
         id: manifest
         env:
-          INPUT_PROMOTE_LATEST: ${{ github.event.inputs.promote_latest }}
           INPUT_DEV_IMAGE: ${{ github.event.inputs.dev_image }}
           UPSTREAM_LATEST_VERSION: ${{ needs.resolve-upstream.outputs.latest_version }}
           AMD_DIGEST: ${{ needs.build-results.outputs.image_digest_amd64 }}
@@ -579,8 +569,6 @@ jobs:
           source "${GITHUB_WORKSPACE}/docker/lib/registry-version.sh"
 
           VERSION="${BUILT_VERSION}"
-          PROMOTE_LATEST_INPUT="${INPUT_PROMOTE_LATEST}"
-          AUTO_PROMOTE=false
           DEV_IMAGE="${INPUT_DEV_IMAGE:-false}"
           # IMAGE_NAME (env, repo-wide) is already a Docker Hub "namespace/repo"
           # path here, but run it through docker_hub_repo_path for the same
@@ -633,22 +621,7 @@ jobs:
             fi
             IMAGES+=("${IMAGE_NAME}@${DIGEST}")
           done
-          case "${PROMOTE_LATEST_INPUT:-auto}" in
-            true)
-              PROMOTE_LATEST=true
-              ;;
-            false)
-              PROMOTE_LATEST=false
-              ;;
-            auto|"")
-              PROMOTE_LATEST=true
-              AUTO_PROMOTE=true
-              ;;
-            *)
-              echo "Invalid promote_latest input: ${PROMOTE_LATEST_INPUT}" >&2
-              exit 1
-              ;;
-          esac
+          PROMOTE_LATEST=true
 
           # Dev image: tag as :dev, never promote latest, skip version check
           if [[ "$DEV_IMAGE" == "true" ]]; then
@@ -659,7 +632,7 @@ jobs:
             MANIFEST_TAG="${IMAGE_NAME}:${VERSION}"
           fi
 
-          # latest only ever points at the newest stable version at Ubiquiti; promote_latest cannot override that.
+          # latest only ever points at the newest stable version at Ubiquiti, major upgrades included.
           if [[ "$PROMOTE_LATEST" == "true" && "$VERSION" != "$UPSTREAM_LATEST_VERSION" ]]; then
             echo "latest stays: ${VERSION} is not the newest stable version at Ubiquiti (${UPSTREAM_LATEST_VERSION})"
             echo "latest is not promoted: ${VERSION} is not the newest stable version at Ubiquiti (${UPSTREAM_LATEST_VERSION})" >> "$GITHUB_STEP_SUMMARY"
@@ -671,11 +644,6 @@ jobs:
               echo "Current latest version: ${CURRENT_LATEST_VERSION}"
               if ! version_ge "$VERSION" "$CURRENT_LATEST_VERSION"; then
                 echo "Refusing to move latest backward: built ${VERSION}, current latest ${CURRENT_LATEST_VERSION}" >&2
-                PROMOTE_LATEST=false
-              elif [[ "$AUTO_PROMOTE" == "true" ]] && version_is_major_upgrade "$VERSION" "$CURRENT_LATEST_VERSION"; then
-                # A major upgrade is published as its version tag only; promote_latest=true is the review decision.
-                echo "::notice title=latest withheld::major upgrade ${CURRENT_LATEST_VERSION} -> ${VERSION}; review the build, then dispatch with promote_latest=true"
-                echo "latest stays at ${CURRENT_LATEST_VERSION}: ${VERSION} is a major upgrade (promote_latest=true required)" >> "$GITHUB_STEP_SUMMARY"
                 PROMOTE_LATEST=false
               fi
             else

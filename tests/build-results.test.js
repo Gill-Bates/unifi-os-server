@@ -118,15 +118,8 @@ test('latest is promoted only for the newest stable upstream version', () => {
   assert.match(publish, /"\$VERSION" != "\$UPSTREAM_LATEST_VERSION" \]\]/);
   assert.ok(publish.indexOf('UPSTREAM_LATEST_VERSION" ]]') < publish.indexOf('fetch_current_latest_version'), 'upstream check precedes the Hub comparison');
 });
-test('a major upgrade withholds auto promotion; only promote_latest=true overrides', () => {
-  const publish = jobBody('create-manifest').split('- name: Create and push manifest')[1];
-  assert.match(publish, /AUTO_PROMOTE" == "true" \]\] && version_is_major_upgrade "\$VERSION" "\$CURRENT_LATEST_VERSION"/);
-  assert.match(publish, /true\)\n\s+PROMOTE_LATEST=true\n\s+;;/);
-});
-test('check-updates only dispatches the build with auto promotion and cannot publish itself', () => {
+test('check-updates only dispatches the build and cannot publish itself', () => {
   const checks = read('.github/workflows/02-check-updates.yml');
-  assert.match(checks, /promote_latest: 'auto'/);
-  assert.doesNotMatch(checks, /promote_latest: 'true'/);
   assert.doesNotMatch(checks, /docker (push|manifest|buildx imagetools create|tag)|docker\/login-action/);
   assert.match(checks, /workflow_id: '03-docker-build\.yml'/);
 });
