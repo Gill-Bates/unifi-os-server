@@ -1190,7 +1190,7 @@ wait_for_gate() {
     local container_name="$1" arch="$2" phase="$3" timeout_s="$4"
     local started=$SECONDS
     local deadline=$(( SECONDS + timeout_s ))
-    local interval=2
+    local interval=2 next_progress=$(( SECONDS + 30 ))
     local state hc_out hc_rc hc_summary ip checks decision entry id detail
     local -a results
 
