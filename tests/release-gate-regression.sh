@@ -391,6 +391,18 @@ chk "detect: -D<dir> glued form is reported" bash -c "grep -qxF 'postgresql /pg/
 printf 'storage:\n  dbPath: /cfg/db\n' >"$FAKE/mongod.conf"
 printf 'mongod\0--config\0%s\0' "$FAKE/mongod.conf" >"$FAKE/proc/102/cmdline"
 chk "detect: mongod config dbPath is reported" bash -c "grep -qxF 'mongodb /cfg/db' <<<\"\$1\"" _ "$(det "$FAKE/none" "$FAKE/none")"
+# A dbpath that is a symlink into a mounted directory is reported by its real path; a real path outside every mount stays one.
+mkdir -p "$FAKE/mnt/unifi/data/db" "$FAKE/outside/db" "$FAKE/usr/lib/unifi"
+ln -sfn "$FAKE/mnt/unifi/data" "$FAKE/usr/lib/unifi/data"
+printf 'postgres\0' >"$FAKE/proc/101/cmdline"
+printf 'mongod\0--dbpath\0%s\0' "$FAKE/usr/lib/unifi/data/db" >"$FAKE/proc/102/cmdline"
+detected="$(det "$FAKE/none" "$FAKE/none")"
+chk "detect: a symlinked dbpath is reported by its real path" bash -c "grep -qxF 'mongodb $FAKE/mnt/unifi/data/db' <<<\"\$1\" && ! grep -q 'usr/lib/unifi' <<<\"\$1\"" _ "$detected"
+real_ev="datadir=$(grep -m1 '^mongodb ' <<<"$detected")"
+chk "persistence: a symlinked dbpath into a mount passes" test -z "$(gate_persistence_mismatch "${EV%%datadir=*}$real_ev" "${EV%%datadir=*}$real_ev" tok "$FAKE/mnt" /persistent /data)"
+printf 'mongod\0--dbpath\0%s\0' "$FAKE/outside/db" >"$FAKE/proc/102/cmdline"
+out_ev="datadir=$(det "$FAKE/none" "$FAKE/none" | grep -m1 '^mongodb ')"
+chk "persistence: a real dbpath outside every mount still fails" test -n "$(gate_persistence_mismatch "${EV%%datadir=*}$out_ev" "${EV%%datadir=*}$out_ev" tok "$FAKE/mnt" /persistent /data)"
 # A live server whose directory cannot be determined is reported unknown (and closes the gate).
 printf 'postgres\0' >"$FAKE/proc/101/cmdline"
 detected="$(det "$FAKE/none" "$FAKE/none")"
