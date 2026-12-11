@@ -194,8 +194,8 @@ chk "guard: no migration flags or marker state" guard_no_code 'UOS_MIGRATE_LEGAC
 gfx fresh; expect "fresh install with empty legacy mounts" 0; chk "fresh install: no log output" test -z "$G_OUT"
 gfx current; g_v6; expect "existing v6 MongoDB and PostgreSQL data" 0; chk "existing v6: no log output" test -z "$G_OUT"
 gfx mongo; g_mongo; g_v6
-expect "v5 MongoDB plus populated v6 target refuses" 69 "Existing mongodb data: /var/lib/mongodb" "No data was changed" "Network .unf backup" "autobackup_*.unf" "without the 5.x image" "Network Settings, then Control Plane, then Backups" "full OS backup (.unifi)" "Option 1 (recommended)" "Option 2 (manual, unsupported, no warranty)" "/var/lib/mongodb -> /data/unifi/data/db"
 log_section() { printf 'SECTION %s\n' "$*"; }
+expect "v5 MongoDB plus populated v6 target refuses" 69 "Existing mongodb data: /var/lib/mongodb" "No data was changed" "Network .unf backup" "autobackup_*.unf" "without the 5.x image" "Network Settings, then Control Plane, then Backups" "full OS backup (.unifi)" "Option 1 (recommended)" "Option 2 (manual, unsupported, no warranty)" "/var/lib/mongodb -> /data/unifi/data/db"
 chk "refusal prints the Legacy data section header" grep -Fq 'SECTION Legacy data' <<< "$G_OUT"
 unset -f log_section
 # Previously shipped bypass values cannot cause startup to continue.
