@@ -193,6 +193,20 @@ is_synology_platform() {
     [ "$1" = "synology" ] || [ "$1" = "synology-legacy" ]
 }
 
+update_system_ip_property() {
+    local properties_file="$1" system_ip="$2" temp_file
+    temp_file="$(mktemp "${properties_file}.tmp.XXXXXX")" || return 1
+    if ! sed "s|^system_ip=.*|system_ip=${system_ip}|" "$properties_file" > "$temp_file"; then
+        rm -f -- "$temp_file"
+        return 1
+    fi
+    if ! cat "$temp_file" > "$properties_file"; then
+        rm -f -- "$temp_file"
+        return 1
+    fi
+    rm -f -- "$temp_file"
+}
+
 # Validate required environment variables (fail-fast)
 if [ -z "${UOS_SERVER_VERSION:-}" ]; then
     log_error "UOS_SERVER_VERSION is not set"
@@ -402,21 +416,7 @@ if [ -n "${UOS_SYSTEM_IP:-}" ]; then
         printf 'system_ip=%s\n' "$UOS_SYSTEM_IP" > "$UNIFI_SYSTEM_PROPERTIES"
     else
         if grep -q "^system_ip=.*" "$UNIFI_SYSTEM_PROPERTIES"; then
-            # Rewrite through the existing file handle rather than with `sed -i`.
-            # Both preserve the file's owner and mode (a mktemp + install approach
-            # would reset them to root:root and break re-adoption when the unifi
-            # service owns this file), but sed -i finishes with rename(), which
-            # fails outright with EBUSY when an operator bind-mounts this single
-            # file instead of its directory — and under `set -e` that aborts the
-            # entrypoint, so the container never boots. Truncate-and-write keeps
-            # the inode, so a file-level bind mount keeps working.
-            if sed "s|^system_ip=.*|system_ip=${UOS_SYSTEM_IP}|" \
-                   "$UNIFI_SYSTEM_PROPERTIES" > "${UNIFI_SYSTEM_PROPERTIES}.tmp"; then
-                cat "${UNIFI_SYSTEM_PROPERTIES}.tmp" > "$UNIFI_SYSTEM_PROPERTIES"
-                rm -f "${UNIFI_SYSTEM_PROPERTIES}.tmp"
-            else
-                # Leave the original untouched if the rewrite could not be staged.
-                rm -f "${UNIFI_SYSTEM_PROPERTIES}.tmp"
+            if ! update_system_ip_property "$UNIFI_SYSTEM_PROPERTIES" "$UOS_SYSTEM_IP"; then
                 log_error "Could not update system_ip in $UNIFI_SYSTEM_PROPERTIES"
                 exit 1
             fi

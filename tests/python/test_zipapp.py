@@ -26,8 +26,9 @@ BASH = shutil.which("bash") or "/bin/bash"
 LIB = str(Path(DOCKER, "lib", "diagnostics-pyz.sh"))
 
 
-def build(out, tz="UTC"):
+def build(out, tz="UTC", environment=None):
     env = dict(os.environ, PYTHON=sys.executable, TZ=tz)
+    env.update(environment or {})
     script = 'source "$1"; build_diagnostics_pyz "$2" "$3"'
     return subprocess.run(
         [BASH, "-c", script, "_", LIB, REPO, out],
@@ -91,6 +92,35 @@ class ZipappTest(SimTestCase):
         self.assertEqual(proc.stdout.strip(), self.sha)
         with Path(self.out).open("rb") as a, Path(other).open("rb") as b:
             self.assertEqual(a.read(), b.read())
+
+    def test_partial_source_copy_failure_returns_error_without_archive_or_digest(self):
+        fake_bin = Path(self.sim.dir, "fake-bin")
+        fake_bin.mkdir()
+        fake_cp = fake_bin / "cp"
+        fake_cp.write_text(
+            "#!/bin/sh\n"
+            'if [ "$1" = "--parents" ]; then\n'
+            "    shift\n"
+            '    target="$2"\n'
+            "    shift 2\n"
+            '    /bin/cp --parents -t "$target" "$1" || exit $?\n'
+            "    exit 1\n"
+            "fi\n"
+            'exec /bin/cp "$@"\n',
+            encoding="utf-8",
+        )
+        fake_cp.chmod(0o755)
+        out = Path(self.sim.dir, "failed", "diagnostics.pyz")
+
+        proc = build(
+            str(out),
+            environment={"PATH": f"{fake_bin}:{os.environ['PATH']}", "TMPDIR": self.sim.dir},
+        )
+
+        self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertEqual(proc.stdout, "")
+        self.assertFalse(out.exists())
+        self.assertEqual(list(Path(self.sim.dir).glob("diagnostics-pyz.*")), [])
 
     def test_help_runs_from_the_archive(self):
         proc = self.run_pyz("--help")

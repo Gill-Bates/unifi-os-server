@@ -422,6 +422,13 @@ chk "evidence: systemctl show lists the unit properties" grep -q '^MainPID=1601'
 chk "evidence: the notify candidate's MainPID is recorded" grep -q '^== unifi.service MainPID 1601' "$EVID/p-notify-uids.txt"
 chk "evidence: the full healthcheck output and exit code are saved" bash -c "grep -q '^RESULT ' '$EVID/p-healthcheck.txt' && grep -q '^exit code: ' '$EVID/p-healthcheck.txt'"
 chk "evidence: preserve_failure captures it for a running container" bash -c "sed -n '/^preserve_failure() {/,/^}/p' '$REPO/docker/build.sh' | grep -q 'capture_gate_evidence'"
+EVID_FAIL="$WORK/evid-unhealthy"; mkdir -p "$EVID_FAIL"
+set_state degraded "$(notify_block unifi.service notify "$GOOD_STATUS")"
+env -i PATH="$MOCK:/usr/bin:/bin" MOCK_STATE="$STATE" HEALTHCHECK_PROC_ROOT="$WORK/proc" "$BASH_BIN" -c \
+    "$(sed -n '/^capture_gate_evidence() {/,/^}/p' "$REPO/docker/build.sh"); set -e; capture_gate_evidence c '$EVID_FAIL/p'; : > '$EVID_FAIL/continued'" \
+    >/dev/null 2>&1
+chk "evidence: unhealthy healthcheck status is recorded under errexit" grep -q '^exit code: 1$' "$EVID_FAIL/p-healthcheck.txt"
+chk "evidence: remaining captures continue after unhealthy healthcheck" test -f "$EVID_FAIL/continued"
 EVID2="$WORK/evid2"; mkdir -p "$EVID2"
 env -i PATH="$MOCK:/usr/bin:/bin" "$BASH_BIN" -c \
     "$(sed -n '/^capture_pg_layout() {/,/^}/p' "$REPO/docker/build.sh"); capture_pg_layout c '$EVID2/p'" >/dev/null 2>&1
