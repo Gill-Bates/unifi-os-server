@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Optional
 
 from ..context import Context
-from ..model import CheckResult, Section, fail, ok, unknown
+from ..model import CheckResult, Section, fail, ok, unknown, warn
 from ..textutil import strip_ctl
 
 TITLE = "Functional Health  (same checks as 'healthcheck')"
@@ -22,12 +22,16 @@ _EXPECTED_RESULT = {0: "PASS", 1: "FAIL", 2: "UNKNOWN"}
 MAX_ROWS = 50
 RUN_LIMIT = 30
 RC_UNKNOWN = 2  # healthcheck exit status for "not determinable"
+STARTING_PREFIX = "still starting"
 
 
 def _state_row(ident: str, state: str, detail: str) -> CheckResult:
     if state == "OK":
         return ok(ident, detail)
     if state == "FAIL":
+        # healthcheck exits 1 while systemd boots; that is not-ready-yet, not a broken system.
+        if ident == "systemd" and detail.startswith(STARTING_PREFIX):
+            return warn(ident, detail)
         return fail(ident, detail)
     if state == "UNKNOWN":
         return unknown(ident, detail)

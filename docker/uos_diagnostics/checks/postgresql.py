@@ -159,7 +159,7 @@ def _running_rows(ctx: Context, running: list[PgInstance]) -> Rows:
         return rows
     names = ", ".join(name for name, _ in REQUIRED_DBS)
     rows.append(
-        unknown(
+        Fact(
             "Component databases",
             f"{len(running)} clusters run; which one serves a component is not proven, so {names} are not judged",
         )

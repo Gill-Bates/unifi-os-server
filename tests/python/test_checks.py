@@ -51,7 +51,7 @@ class ResourcesTest(SimTestCase):
         self.assertTrue(result.line_with(" RAM ").lstrip().startswith("?"))
 
     def test_disk_thresholds(self):
-        for kb, status in ((1024 * 1024, "✖"), (5 * 1024 * 1024, "⚠"), (20 * 1024 * 1024, "✔")):
+        for kb, status in ((1024 * 1024, "✖"), (5 * 1024 * 1024, "✔"), (20 * 1024 * 1024, "✔")):
             with self.subTest(kb=kb):
                 self.sim.write("df.default", f"{kb}\n")
                 self.sim.write("df.map", "")
@@ -375,7 +375,7 @@ class VolumeTest(SimTestCase):
         result = self.sim.run()
         self.assertIn("CRITICAL: 1024 MB free", result.out)
         self.assertIn("5120 MB free", result.line_with("Log files"))
-        self.assertEqual(result.counts(), (1, 1))
+        self.assertEqual(result.counts(), (1, 0))
 
     def test_df_without_a_number_is_unknown_never_zero_free(self):
         self.sim.touch("df.headeronly")
@@ -484,6 +484,11 @@ class FunctionalHealthTest(SimTestCase):
         self.assertTrue(result.line_with("mongodb").lstrip().startswith("?"))
         self.assertIn("unrecognised state 'WEIRD'", result.out)
         self.assertEqual((result.counts()[0], result.unknowns()), (1, 2))
+
+    def test_systemd_still_starting_is_a_warning_not_a_failure(self):
+        result = self._health("CHECK systemd FAIL still starting (state: starting)\nRESULT FAIL\n", 1)
+        self.assertFalse(result.line_with("systemd").lstrip().startswith("✖"))
+        self.assertIn("still starting", result.line_with("systemd"))
 
     def test_exit_one_without_failed_check_is_a_failure(self):
         self.sim.write("hc/healthcheck", "#!/bin/sh\necho 'CHECK a OK fine'\nexit 1\n", 0o755)

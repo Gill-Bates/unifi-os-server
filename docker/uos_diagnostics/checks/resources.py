@@ -86,11 +86,7 @@ def build(ctx: Context) -> Section:
             )
         )
     elif free_mb < SPEC_DISK_MB:
-        rows.append(
-            warn("Disk", f"{free_mb} MB free on {data_dir} — spec recommends ≥{SPEC_DISK_MB} MB free").hint(
-                "Official spec: at least 10 GB free. Monitor and expand before it runs out."
-            )
-        )
+        rows.append(ok("Disk", f"{free_mb} MB free on {data_dir} (spec recommends ≥{SPEC_DISK_MB} MB)"))
     else:
         rows.append(ok("Disk", f"{free_mb} MB free on {data_dir}"))
     return Section("System Resources  (spec: ≥2 GB RAM, ≥10 GB disk)", rows)

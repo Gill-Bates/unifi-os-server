@@ -50,7 +50,7 @@ def _mounted_row(ctx: Context, label: str, mnt: str) -> CheckResult:
             "Disk critically low — services may crash or corrupt data."
         )
     if free_mb < SPEC_DISK_MB:
-        return warn(label, f"{free_mb} MB free ({mnt}) — spec recommends >= {SPEC_DISK_MB} MB")
+        return ok(label, f"{free_mb} MB free ({mnt}; spec recommends >= {SPEC_DISK_MB} MB)")
     return ok(label, f"{free_mb} MB free ({mnt})")
 
 

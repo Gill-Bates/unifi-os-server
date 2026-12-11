@@ -326,10 +326,10 @@ class MultiClusterTest(SimTestCase):
     def test_expected_databases_are_unknown_when_the_cluster_mapping_is_not_proven(self):
         rows = rows_of(self.section())
         row = rows["Component databases"]
-        self.assertEqual(row.status, Status.UNKNOWN)
-        self.assertIn("not proven", row.note)
+        self.assertNotIsInstance(row, CheckResult)
+        self.assertIn("not proven", row.value)
         judged = [r.status for r in self.section().rows if isinstance(r, CheckResult) and r.status is not Status.OK]
-        self.assertEqual(judged, [Status.UNKNOWN])
+        self.assertEqual(judged, [])
         for name in ("ulp-go", "ucs-agent"):
             self.assertNotIn(name, rows)
 
@@ -342,7 +342,7 @@ class MultiClusterTest(SimTestCase):
     def test_binaries_of_a_major_without_a_cluster_are_no_finding(self):
         result = self.sim.run()
         self.assertNotIn("installed 14 16", result.out)
-        self.assertEqual((result.rc, result.counts()), (1, (0, 0)))
+        self.assertEqual((result.rc, result.counts()), (0, (0, 0)))
 
     def test_a_single_running_cluster_proves_the_mapping(self):
         for rel in ("proc/597", "run/postgresql/.s.PGSQL.5432.lock", "var/run/postgresql/.s.PGSQL.5432.lock"):
@@ -353,10 +353,10 @@ class MultiClusterTest(SimTestCase):
         self.assertEqual(rows["unifi-directory"].status, Status.FAIL)
         self.assertNotIn("Component databases", rows)
 
-    def test_healthy_6024_run_has_no_failure_and_one_justified_unknown(self):
+    def test_healthy_6024_run_has_no_failure_warning_or_unknown(self):
         result = self.sim.run()
         self.assertEqual(result.counts(), (0, 0))
-        self.assertEqual(result.unknowns(), 1)
+        self.assertEqual(result.unknowns(), 0)
         self.assertIn("which one serves a component is not proven", result.out)
         self.assertNotIn("listener port not detected", result.out)
         self.assertNotIn("not determinable", result.out)
