@@ -217,6 +217,16 @@ The build must not re-resolve “latest” on its own when a version was request
 
 Every input a dispatching workflow passes must be declared in the receiving workflow's `workflow_dispatch.inputs`. Undeclared inputs are rejected with HTTP 422 and the dispatch never runs.
 
+## Major-Version Branches
+
+`main` serves exactly one UniFi OS Server major, declared in `.github/served-major`; it carries no handling of older majors. An older major is built from the branch `legacy/v<major>` (for example 5.x from `legacy/v5`).
+
+Workflow logic exists only on `main`. `resolve-upstream` derives the major of the requested version and outputs `source_ref` and `source_sha`: this commit for the served major, else the tip of `legacy/v<major>`, and it fails when that branch is missing on origin. The build checks the image sources out at `source_sha` into `source/`; scripts under `.github/scripts` always come from `main`. The release and its tag point at `source_sha`.
+
+A legacy branch must honor the build contract of `main`: the `build.sh` environment, the local tags `<image>:<version>-<arch>`, the passed `gate-result-<arch>.json` in `BUILD_ARTIFACTS_DIR`, and the diagnostics archive and healthcheck tools the smoke test requires.
+
+When a new major arrives, move the previous `main` to `legacy/v<old major>`, then raise `.github/served-major` on `main`.
+
 ---
 
 ## Build Phases

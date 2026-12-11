@@ -4,7 +4,8 @@ const DOWNLOAD_API_URL = 'https://download.svc.ui.com/v1/downloads/products/slug
 const VERSION_RE = /^[0-9]+\.[0-9]+\.[0-9]+$/;
 const PRODUCT_RE = /^UniFi OS Server .*Linux.*\b(x64|arm64)\b/i;
 const INSTALLER_RE = /^https:\/\/(?:ui\.com|dl\.ui\.com|fw-download\.ubnt\.com)\/[A-Za-z0-9._/-]+$/;
-const OUTPUT_KEYS = ['version', 'url_x64', 'url_arm64', 'latest_version'];
+const OUTPUT_KEYS = ['version', 'url_x64', 'url_arm64', 'latest_version', 'major', 'source_ref', 'source_sha'];
+const SHA_RE = /^[0-9a-f]{40}$/;
 
 function compareVersions(left, right) {
   const a = left.split('.').map(BigInt);
@@ -57,6 +58,31 @@ function selectRelease(payload, requestedVersion = '') {
   return { version, url_x64: release.x64, url_arm64: release.arm64, latest_version: latestVersion };
 }
 
+// Maps a version to the commit that builds it: this commit for the served major, else legacy/v<major>.
+function selectSource({ version, servedMajor, headSha, lookupBranch }) {
+  if (!/^[0-9]+$/.test(servedMajor)) throw new Error(`Invalid served major: ${servedMajor}`);
+  if (!SHA_RE.test(headSha)) throw new Error('The current commit is not a 40-digit SHA');
+  const major = version.split('.')[0];
+  if (major === servedMajor) return { major, source_ref: headSha, source_sha: headSha };
+  if (BigInt(major) > BigInt(servedMajor)) {
+    throw new Error(`UniFi OS Server ${version} is newer than major ${servedMajor} served by this branch`);
+  }
+  const branch = `legacy/v${major}`;
+  const sha = lookupBranch(branch);
+  if (!SHA_RE.test(sha || '')) {
+    throw new Error(`UniFi OS Server ${version} needs the branch ${branch}, which does not exist on origin`);
+  }
+  return { major, source_ref: branch, source_sha: sha };
+}
+
+function lookupBranchOnOrigin(branch) {
+  const { spawnSync } = require('node:child_process');
+  const result = spawnSync('git', ['ls-remote', '--exit-code', '--heads', 'origin', `refs/heads/${branch}`], { encoding: 'utf8' });
+  if (result.status === 2) return '';
+  if (result.status !== 0) throw new Error(`Could not query origin for ${branch}: ${result.stderr.trim()}`);
+  return result.stdout.split(/\s/)[0];
+}
+
 async function resolveRelease({ requestedVersion = '', fetchImpl = fetch } = {}) {
   const response = await fetchImpl(DOWNLOAD_API_URL, { signal: AbortSignal.timeout(30_000), redirect: 'error' });
   if (!response.ok) throw new Error(`Ubiquiti download metadata request failed: HTTP ${response.status}`);
@@ -71,7 +97,13 @@ async function resolveRelease({ requestedVersion = '', fetchImpl = fetch } = {})
 }
 
 if (require.main === module) {
-  resolveRelease({ requestedVersion: process.env.INPUT_VERSION || '' }).then((release) => {
+  resolveRelease({ requestedVersion: process.env.INPUT_VERSION || '' }).then((resolved) => {
+    const release = { ...resolved, ...selectSource({
+      version: resolved.version,
+      servedMajor: require('node:fs').readFileSync(process.env.SERVED_MAJOR_FILE || '.github/served-major', 'utf8').trim(),
+      headSha: process.env.GITHUB_SHA || '',
+      lookupBranch: lookupBranchOnOrigin
+    }) };
     const outputs = OUTPUT_KEYS.map((key) => {
       const value = release[key];
       if (typeof value !== 'string' || /[\r\n\x00]/.test(value)) throw new Error(`Invalid single-line output: ${key}`);
@@ -85,4 +117,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { DOWNLOAD_API_URL, selectRelease, resolveRelease };
+module.exports = { DOWNLOAD_API_URL, selectRelease, selectSource, resolveRelease };

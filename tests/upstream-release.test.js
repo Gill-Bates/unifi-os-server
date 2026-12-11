@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { selectRelease, resolveRelease } = require('../.github/scripts/upstream-release.js');
+const { selectRelease, selectSource, resolveRelease } = require('../.github/scripts/upstream-release.js');
 
 const installer = (version, arch) => `https://fw-download.ubnt.com/data/unifi-os-server/5172-linux-${arch}-${version}-12e9e3cf.42-${arch}`;
 const entry = (version, arch, extra = {}) => ({
@@ -108,4 +108,23 @@ test('an unreachable installer fails resolution with version and architecture', 
     ? { ok: !url.includes('linux-arm64-'), status: 404 }
     : { ok: true, json: async () => feed(pair('5.1.42')) };
   await assert.rejects(resolveRelease({ fetchImpl }), /5\.1\.42 arm64.*unreachable.*404/);
+});
+
+const HEAD = 'a'.repeat(40);
+const LEGACY = 'b'.repeat(40);
+
+test('the served major builds from the current commit and an older major from its legacy branch', () => {
+  const lookupBranch = (branch) => (branch === 'legacy/v5' ? LEGACY : '');
+  assert.deepEqual(selectSource({ version: '6.0.24', servedMajor: '6', headSha: HEAD, lookupBranch }),
+    { major: '6', source_ref: HEAD, source_sha: HEAD });
+  assert.deepEqual(selectSource({ version: '5.1.42', servedMajor: '6', headSha: HEAD, lookupBranch }),
+    { major: '5', source_ref: 'legacy/v5', source_sha: LEGACY });
+});
+
+test('a missing legacy branch and a major newer than the served one fail clearly', () => {
+  const none = () => '';
+  assert.throws(() => selectSource({ version: '4.0.1', servedMajor: '6', headSha: HEAD, lookupBranch: none }),
+    /legacy\/v4.*does not exist on origin/);
+  assert.throws(() => selectSource({ version: '7.0.1', servedMajor: '6', headSha: HEAD, lookupBranch: none }),
+    /newer than major 6/);
 });

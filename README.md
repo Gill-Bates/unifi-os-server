@@ -22,6 +22,8 @@
 > [!WARNING]
 > **UniFi OS 5.x data does not carry over to 6.x.** The container refuses to start on a 5.x database layout. Upgrade by backup and restore into fresh volumes; see [Upgrading from 5.x to 6.x](#upgrading-from-5x-to-6x).
 
+UniFi OS Server 5.x images are built from the branch [`legacy/v5`](https://github.com/Gill-Bates/unifi-os-server/tree/legacy/v5); `main` serves 6.x only.
+
 ## 🚀 Quick Start
 
 Needs a Linux host with cgroup v2 and Docker Engine with the Compose plugin.
@@ -230,9 +232,15 @@ CI release (`03-docker-build.yml`, started by hand or by the daily update check)
 
 ```mermaid
 flowchart TD
-    A["Dispatch with version, e.g. 5.1.42 (empty = newest)"] --> B{"Version with x64 and arm64 installers at Ubiquiti?"}
+    A["Dispatch with version, e.g. 6.0.24 (empty = newest)"] --> B{"Version with x64 and arm64 installers at Ubiquiti?"}
     B -->|No| X["Fail before any build"]
-    B -->|Yes| C["Build, gate and push both architectures"]
+    B -->|Yes| S{"Major = major of main (.github/served-major)?"}
+    S -->|Yes| S1["Sources: this commit of main"]
+    S -->|No| S2{"Branch legacy/v&lt;major&gt; on origin?"}
+    S2 -->|No| X
+    S2 -->|Yes| S3["Sources: legacy/v&lt;major&gt;"]
+    S1 --> C["Build, gate and push both architectures"]
+    S3 --> C
     C --> D["Push version manifest; an existing tag is replaced"]
     D --> E{"Newest stable version at Ubiquiti?"}
     E -->|Yes| F["Move latest, major upgrades included"]

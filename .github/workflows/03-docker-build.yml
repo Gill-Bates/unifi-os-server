@@ -17,7 +17,7 @@ on:
           - 'true'
           - 'false'
       version:
-        description: 'Version, e.g. 5.1.42; empty = newest. Existing image and release are replaced.'
+        description: 'Version, e.g. 6.0.24; empty = newest. Existing image and release are replaced.'
         required: false
         default: ''
         type: string
@@ -62,6 +62,9 @@ jobs:
       url_x64: ${{ steps.resolve.outputs.url_x64 }}
       url_arm64: ${{ steps.resolve.outputs.url_arm64 }}
       latest_version: ${{ steps.resolve.outputs.latest_version }}
+      major: ${{ steps.resolve.outputs.major }}
+      source_ref: ${{ steps.resolve.outputs.source_ref }}
+      source_sha: ${{ steps.resolve.outputs.source_sha }}
     steps:
       - name: Checkout upstream resolver
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -69,8 +72,10 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             .github/scripts/upstream-release.js
+            .github/served-major
           sparse-checkout-cone-mode: false
 
+      # The served major builds from this commit; an older one from legacy/v<major>, which must exist.
       - name: Resolve and probe the official installers
         id: resolve
         env:
@@ -106,9 +111,17 @@ jobs:
             trivy_sha256: fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
 
     steps:
+      # Workflow scripts always come from this branch; only the image sources follow the version's major.
       - name: Checkout repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
+          persist-credentials: false
+
+      - name: Checkout image sources (${{ needs.resolve-upstream.outputs.source_ref }})
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ needs.resolve-upstream.outputs.source_sha }}
+          path: source
           persist-credentials: false
 
       # Docker 29 defaults to the containerd image store; docker save then mixes the uncompressed
@@ -154,11 +167,11 @@ jobs:
         run: |
           # The resolved version and URLs come via env (not inline expressions) to prevent
           # shell injection: GitHub expands expressions textually before shell runs.
-          BUILD_DATE="$(git -C "$GITHUB_WORKSPACE" log -1 --format=%cI)"
+          BUILD_DATE="$(git -C "$GITHUB_WORKSPACE/source" log -1 --format=%cI)"
           export BUILD_DATE
           echo "Using BUILD_DATE=${BUILD_DATE}"
 
-          bash ./docker/build.sh
+          bash ./source/docker/build.sh
 
           VERSION="$(
             docker images --format '{{.Tag}}' "$IMAGE_NAME" \
@@ -319,7 +332,7 @@ jobs:
           vuln-type: 'os,library'
           severity: 'CRITICAL,HIGH'
           timeout: '10m'
-          trivyignores: '.trivyignore'
+          trivyignores: 'source/.trivyignore'
 
       - name: Generate Trivy summary (${{ matrix.arch }})
         id: trivy_summary
@@ -729,7 +742,7 @@ jobs:
   create-release:
     name: Create GitHub Release
     timeout-minutes: 15
-    needs: [build-results, create-manifest]
+    needs: [resolve-upstream, build-results, create-manifest]
     if: always() && needs.build-results.result == 'success' && needs.create-manifest.result == 'success' && github.event.inputs.push != 'false'
     concurrency:
       group: docker-hub-publish
@@ -756,6 +769,7 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           VERSION: ${{ needs.build-results.outputs.version }}
+          SOURCE_SHA: ${{ needs.resolve-upstream.outputs.source_sha }}
           PROMOTE_LATEST: ${{ needs.create-manifest.outputs.promote_latest }}
           TRIVY_AMD64_STATUS: ${{ needs.build-results.outputs.trivy_status_amd64 }}
           TRIVY_AMD64_CRITICAL: ${{ needs.build-results.outputs.trivy_critical_amd64 }}
@@ -776,7 +790,7 @@ jobs:
           script: |
             const version = process.env.VERSION;
             const tagName = 'v' + version;
-            const sha = context.sha;
+            const sha = process.env.SOURCE_SHA;
             const promoteLatest = process.env.PROMOTE_LATEST === 'true';
             const { renderReleaseNotes, defaultNotesUrl } = require('./.github/scripts/render-release-notes.js');
             const fs = require('node:fs');
