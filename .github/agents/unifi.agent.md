@@ -227,6 +227,14 @@ A legacy branch must honor the build contract of `main`: the `build.sh` environm
 
 When a new major arrives, move the previous `main` to `legacy/v<old major>`, then raise `.github/served-major` on `main`.
 
+A legacy branch is frozen; divergence from `main` is intended. Port a change to a legacy branch only when it is:
+
+- a change to the build contract above, which the legacy build must keep honoring;
+- a security fix in code the legacy image ships (base image, packages, shipped scripts);
+- a bug fix for a defect that also affects that major.
+
+Do not port refactorings, slop cleanups, comment or documentation edits, or the removal of code `main` no longer needs: the legacy major may still need it. Changes under `.github/` need no port, because the workflow and its scripts always run from `main`. A fix made on a legacy branch for a defect that `main` shares goes to `main` as well.
+
 ---
 
 ## Build Phases
