@@ -30,18 +30,26 @@ error() {
     exit 1
 }
 
-cleanup() {
-    # The installer runs in the background and is only stopped explicitly on the
-    # success path. This script is the container's CMD (PID 1), so a stray child
-    # dies with the container anyway — but on any early exit (download failure,
-    # storage timeout, set -e) it would otherwise keep churning disk I/O until
-    # teardown catches up, and the script would not be safe to run outside a
-    # container. Stop it deterministically instead.
-    if [[ -n "${INSTALLER_PID:-}" ]] && kill -0 "$INSTALLER_PID" 2>/dev/null; then
-        kill -TERM "$INSTALLER_PID" 2>/dev/null || true
-        sleep 1
-        kill -KILL "$INSTALLER_PID" 2>/dev/null || true
+check_output_is_fresh() {
+    local output_dir="$1"
+    [[ ! -e "$output_dir/.extraction-done" && ! -L "$output_dir/.extraction-done" &&
+        ! -e "$output_dir/uosserver.tar" && ! -L "$output_dir/uosserver.tar" ]]
+}
+
+stop_installer() {
+    local installer_pid="${INSTALLER_PID:-}"
+    [[ -n "$installer_pid" ]] || return 0
+    if kill -0 "$installer_pid" 2>/dev/null; then
+        kill -TERM "$installer_pid" 2>/dev/null || true
+        sleep 2
+        kill -KILL "$installer_pid" 2>/dev/null || true
     fi
+    wait "$installer_pid" 2>/dev/null || true
+    INSTALLER_PID=""
+}
+
+cleanup() {
+    stop_installer
     if [[ -n "$TEMP_EXTRACT" && -d "$TEMP_EXTRACT" ]]; then
         rm -rf "$TEMP_EXTRACT"
     fi
@@ -120,6 +128,7 @@ wait_for_storage_stable() {
 validate_installer_url "$UOS_INSTALLER_URL"
 
 [[ -d "$OUTPUT_DIR" ]] || error "Output directory $OUTPUT_DIR is not mounted. Mount it with -v /host/path:/output"
+check_output_is_fresh "$OUTPUT_DIR" || error "Output directory already contains a published extraction"
 
 if [[ ! -x "$INSTALLER_PATH" ]]; then
     log "Downloading installer from $UOS_INSTALLER_URL"
@@ -180,7 +189,6 @@ if [[ -z "$STORAGE_BASE" || ! -d "$STORAGE_BASE" ]]; then
     done
     log "Home directory contents:"
     ls -la /home/ 2>/dev/null || true
-    wait "$INSTALLER_PID" 2>/dev/null || true
     error "Podman storage not found"
 fi
 
@@ -206,9 +214,7 @@ for (( waited=0; waited < MAX_WAIT; waited+=5 )); do
                 log "Image found and storage stable at ${STORAGE_SIZE}MB"
                 IMAGE_FOUND=true
                 log "Terminating installer (image acquired)..."
-                kill -TERM "$INSTALLER_PID" 2>/dev/null || true
-                sleep 2
-                kill -KILL "$INSTALLER_PID" 2>/dev/null || true
+                stop_installer
                 wait_for_storage_stable "$STORAGE_BASE" "$STORAGE_SIZE" || true
                 break
             fi
@@ -236,7 +242,7 @@ for (( waited=0; waited < MAX_WAIT; waited+=5 )); do
     sleep 5
 done
 
-wait "$INSTALLER_PID" 2>/dev/null || true
+stop_installer
 
 if [[ "$IMAGE_FOUND" != "true" ]]; then
     log "ERROR: uosserver image not found after ${MAX_WAIT}s"

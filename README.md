@@ -89,6 +89,8 @@ Image: [`giiibates/unifi-os-server`](https://hub.docker.com/r/giiibates/unifi-os
 | `latest` | With each promoted release | Following upstream (the Compose default). A major upgrade is withheld from `latest` until the maintainer promotes it |
 | `<version>` | Never | Pinning an exact UniFi OS Server version |
 
+The release cleanup retains newly published version tags for rollback. It does not recreate image tags already removed from Docker Hub.
+
 ### Compose settings you should keep
 
 `docker-compose.yaml` already contains these. Do not remove them unless you know which UniFi OS component no longer needs them.
@@ -130,13 +132,15 @@ The guard only reads the mounted data; it neither migrates databases nor offers 
 
 ### Upgrading from 5.x to 6.x
 
-1. On the last working 5.x instance, download a Network backup (`.unf`) from **Settings > Control Plane > Backups**, store it outside `data/`, and record the exact 5.x image tag. If 6.x already stopped at the guard, export the backup with that 5.x image and your preserved 5.x volumes; never point 5.x at databases created by 6.x.
-2. Run `docker compose down`, then copy the whole host `data/` directory offline with ownership and permissions preserved.
+1. Check the preserved 5.x data directory for an existing Network backup (`.unf`), including files named `autobackup_*.unf`, and copy a usable backup outside `data/`. If the 5.x Network application is still running, you can also download a current Network backup from **Settings > Control Plane > Backups**. A Network `.unf` backup is different from a full UniFi OS backup (`.unifi`).
+2. Run `docker compose down`, then copy the whole host `data/` directory offline with ownership and permissions preserved. Keep this copy until the new installation and restore are verified.
 3. Move `data/` aside, for example to `data-v5-backup/`, and create the empty directories from [Quick Start](#-quick-start), including the two database mounts. Do not copy raw database files into the new paths.
-4. Run `docker compose pull` and `docker compose up -d`, complete UniFi OS setup, and restore the `.unf` file under **Settings > Control Plane > Backups**. The Network application must be at least as new as the one that created the backup.
+4. Run `docker compose pull` and `docker compose up -d`, complete UniFi OS setup, and restore the `.unf` file in the Network application under **Settings > Control Plane > Backups**. An existing `.unf` backup can be restored without starting the 5.x image. The Network application must be at least as new as the one that created the backup.
 5. Keep the server address or update the device inform settings, verify sites and devices, and keep the 5.x instance stopped.
 
-A `.unf` file restores Network settings and device configurations only, not OS accounts, OS settings or other applications. See Ubiquiti's [backup and migration guide](https://help.ui.com/hc/en-us/articles/360008976393-Backups-and-Migration-in-UniFi). To roll back, restore the preserved volumes with the previous 5.x image tag; never reuse 6.x volumes with 5.x.
+If no usable `.unf` backup exists, exporting one may require the matching 5.x image and its original data. If that image is unavailable, keep the old data copy untouched and do not attempt to start a 5.x image with data already initialized by 6.x.
+
+A `.unf` file restores Network settings and device configurations only, not OS accounts, OS settings or other applications. See Ubiquiti's [backup and migration guide](https://help.ui.com/hc/en-us/articles/360008976393-Backups-and-Migration-in-UniFi). To roll back, restore the preserved volumes only with the matching 5.x image; never reuse 6.x volumes with 5.x.
 
 #### Alternative: move the database directories (unsupported, no warranty)
 

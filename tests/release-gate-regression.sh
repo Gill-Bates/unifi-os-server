@@ -9,6 +9,8 @@ set -uo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HC="$REPO/docker/healthcheck.sh"
 BASH_BIN="$(command -v bash)"
+BUILD_SH="$REPO/docker/build.sh"
+EXTRACTOR="$REPO/docker/extract-uosserver.sh"
 WORK=""
 cleanup() { local rc=$?; [ -n "$WORK" ] && rm -rf -- "${WORK:?}"; return "$rc"; }
 trap cleanup EXIT
@@ -23,6 +25,43 @@ chk() {  # chk <description> <command...>
     local desc="$1"; shift
     if "$@"; then N_PASS=$((N_PASS+1)); else N_FAIL=$((N_FAIL+1)); printf 'FAIL   %s\n' "$desc"; fi
 }
+extract_function() { sed -n "/^$2() {\$/,/^}\$/p" "$1"; }
+
+eval "$(extract_function "$EXTRACTOR" check_output_is_fresh)"
+OUTPUT_FIX="$WORK/extractor-output"; mkdir -p "$OUTPUT_FIX"
+output_is_stale() { ! check_output_is_fresh "$1"; }
+chk "extractor preflight accepts an empty output directory" check_output_is_fresh "$OUTPUT_FIX"
+printf 'previous archive\n' > "$OUTPUT_FIX/uosserver.tar"
+chk "extractor preflight refuses a previous archive" output_is_stale "$OUTPUT_FIX"
+chk "extractor preflight leaves a previous archive unchanged" grep -Fxq 'previous archive' "$OUTPUT_FIX/uosserver.tar"
+rm -f "$OUTPUT_FIX/uosserver.tar"
+printf 'previous completion target\n' > "$WORK/extractor-completion-target"
+ln -s "$WORK/extractor-completion-target" "$OUTPUT_FIX/.extraction-done"
+chk "extractor preflight refuses a completion symlink" output_is_stale "$OUTPUT_FIX"
+chk "extractor preflight preserves completion symlink and target" test -L "$OUTPUT_FIX/.extraction-done" -a "$(cat "$WORK/extractor-completion-target")" = 'previous completion target'
+rm -f "$OUTPUT_FIX/.extraction-done"
+ln -s "$WORK/missing-completion-target" "$OUTPUT_FIX/uosserver.tar"
+chk "extractor preflight refuses a dangling artifact symlink" output_is_stale "$OUTPUT_FIX"
+chk "extractor preflight preserves a dangling symlink" test -L "$OUTPUT_FIX/uosserver.tar"
+rm -f "$OUTPUT_FIX/uosserver.tar"
+
+eval "$(extract_function "$EXTRACTOR" stop_installer)"
+sleep 30 &
+TEST_INSTALLER_PID=$!
+sleep 30 &
+TEST_SIBLING_PID=$!
+INSTALLER_PID="$TEST_INSTALLER_PID"
+stop_installer
+chk "extractor stop clears only its owned pid" test -z "$INSTALLER_PID"
+if wait "$TEST_INSTALLER_PID" 2>/dev/null; then
+    INSTALLER_WAIT_RC=0
+else
+    INSTALLER_WAIT_RC=$?
+fi
+chk "extractor stop reaps its child" test "$INSTALLER_WAIT_RC" -eq 127
+chk "extractor stop leaves unrelated child alive" kill -0 "$TEST_SIBLING_PID"
+kill -TERM "$TEST_SIBLING_PID" 2>/dev/null || true
+wait "$TEST_SIBLING_PID" 2>/dev/null || true
 has() { grep -qF -- "$1" "$OUT"; }
 rc_is() { [ "$RC" -eq "$1" ]; }
 

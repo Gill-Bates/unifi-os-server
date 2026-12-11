@@ -8,7 +8,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 const { collectBuildResults } = require('../.github/scripts/build-results.js');
 
 const sha = (c) => `sha256:${c.repeat(64)}`;
@@ -117,4 +119,68 @@ test('check-updates only dispatches the build with auto promotion and cannot pub
   assert.doesNotMatch(checks, /promote_latest: 'true'/);
   assert.doesNotMatch(checks, /docker (push|manifest|buildx imagetools create|tag)|docker\/login-action/);
   assert.match(checks, /workflow_id: '03-docker-build\.yml'/);
+});
+
+const cleanupRequests = (scenario) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'registry-cleanup-'));
+  try {
+    const calls = path.join(directory, 'calls.jsonl');
+    fs.writeFileSync(path.join(directory, 'curl'), `#!/usr/bin/env node
+'use strict';
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const url = args.at(-1);
+const value = (flag) => args.includes(flag) ? args[args.indexOf(flag) + 1] : '';
+const method = value('-X') || 'GET';
+fs.appendFileSync(process.env.CLEANUP_CALLS, JSON.stringify({ method, url }) + '\\n');
+const digest = (letter) => 'sha256:' + letter.repeat(64);
+if (method === 'DELETE') {
+  process.stdout.write('204');
+} else if (url === 'https://hub.docker.com/v2/users/login/' || url.startsWith('https://auth.docker.io/token?')) {
+  process.stdout.write(JSON.stringify({ token: 'test-token' }));
+} else if (url.includes('/manifests/')) {
+  const tag = url.split('/').at(-1);
+  const amd = digest(process.env.CLEANUP_SCENARIO === 'mismatched-tag' ? 'c' : 'a');
+  const body = tag === '6.0.24'
+    ? { manifests: (process.env.CLEANUP_SCENARIO === 'missing-reference' ? [digest('b')] : [digest('a'), digest('b')]).map((d) => ({ digest: d })) }
+    : {};
+  fs.writeFileSync(value('-D'), 'Docker-Content-Digest: ' + (tag.endsWith('-amd64') ? amd : digest('b')) + '\\r\\n');
+  fs.writeFileSync(value('-o'), JSON.stringify(body));
+  process.stdout.write('200');
+} else {
+  process.stderr.write('Unexpected request: ' + method + ' ' + url);
+  process.exitCode = 1;
+}
+`, { mode: 0o755 });
+    const script = jobBody('prune-registry').split('        run: |\n')[1]
+      .split('\n').map((line) => line.slice(10)).join('\n');
+    const result = spawnSync('bash', ['-euo', 'pipefail', '-c', script], {
+      encoding: 'utf8', timeout: 10000,
+      env: { ...process.env, PATH: directory + path.delimiter + process.env.PATH, TMPDIR: directory,
+        CLEANUP_CALLS: calls, CLEANUP_SCENARIO: scenario, DOCKERHUB_USERNAME: 'test-user', DOCKERHUB_TOKEN: 'test-token',
+        IMAGE_NAME: 'giiibates/unifi-os-server', VERSION: '6.0.24', DEV_IMAGE: 'false', AMD_DIGEST: sha('a'), ARM_DIGEST: sha('b') }
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    return fs.readFileSync(calls, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+};
+
+test('registry cleanup deletes only redundant architecture tags of the published build', () => {
+  const requests = cleanupRequests('published');
+  assert.deepEqual(requests.filter(({ method }) => method === 'DELETE').map(({ url }) => url), [
+    'https://hub.docker.com/v2/repositories/giiibates/unifi-os-server/tags/6.0.24-amd64/',
+    'https://hub.docker.com/v2/repositories/giiibates/unifi-os-server/tags/6.0.24-arm64/'
+  ]);
+});
+
+test('registry cleanup keeps an architecture tag when its digest changed or is not in the published manifest', () => {
+  for (const scenario of ['mismatched-tag', 'missing-reference']) {
+    const requests = cleanupRequests(scenario);
+    assert.deepEqual(requests.filter(({ method }) => method === 'DELETE').map(({ url }) => url), [
+      'https://hub.docker.com/v2/repositories/giiibates/unifi-os-server/tags/6.0.24-arm64/'
+    ], scenario);
+  }
 });

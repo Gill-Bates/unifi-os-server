@@ -1049,7 +1049,7 @@ jobs:
       contents: read
 
     steps:
-      - name: Remove arch-specific tags and prune untagged image objects
+      - name: Remove redundant arch-specific tags
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -1066,7 +1066,6 @@ jobs:
 
           NAMESPACE="${IMAGE_NAME%%/*}"
           REPO="${IMAGE_NAME#*/}"
-          IMAGES_BASE="https://hub.docker.com/v2/namespaces/${NAMESPACE}/repositories/${REPO}/images"
           TAGS_BASE="https://hub.docker.com/v2/repositories/${NAMESPACE}/${REPO}/tags"
           REGISTRY_MANIFESTS="https://registry-1.docker.io/v2/${IMAGE_NAME}/manifests"
           DIGEST_RE='^sha256:[0-9a-f]{64}$'
@@ -1108,23 +1107,6 @@ jobs:
             )"
           }
 
-          # Writes "name|digest|updated|image digests" per live tag to $1; any read error fails.
-          tag_snapshot() {
-            local out="$1" url="${TAGS_BASE}?page_size=100" page
-            : > "${out}"
-            while [[ -n "${url}" ]]; do
-              page="$(
-                curl -fsSL --connect-timeout 10 --max-time 30 \
-                  -H "Authorization: Bearer ${HUB_TOKEN}" "${url}"
-              )" || return 1
-              jq -e '.results | type == "array"' <<< "${page}" > /dev/null || return 1
-              jq -r '.results[] | [.name, (.digest // ""), (.last_updated // ""), ([.images[]?.digest // empty] | sort | join(","))] | join("|")' \
-                <<< "${page}" >> "${out}" || return 1
-              url="$(jq -r '.next // empty' <<< "${page}")" || return 1
-            done
-            sort -o "${out}" "${out}"
-          }
-
           # Only a tag this run pushed, still referenced by the live manifest, is removed.
           delete_arch_tag() {
             local arch="$1" pushed="$2" tag="${VERSION}-${1}" status
@@ -1156,89 +1138,4 @@ jobs:
 
           delete_arch_tag amd64 "$AMD_DIGEST"
           delete_arch_tag arm64 "$ARM_DIGEST"
-
-          # Protect every digest of every live tag. Any gap in this list aborts the
-          # prune: an incomplete list with an active delete loop is what corrupts tags.
-          protected="${tmpdir}/protected.txt"
-          snapshot="${tmpdir}/snapshot.txt"
-          : > "${protected}"
-          tag_snapshot "${snapshot}" || fail "Could not enumerate Docker Hub tags; skipping prune"
-          [[ -s "${snapshot}" ]] || fail "Docker Hub reports no tags; refusing to prune"
-          cut -d'|' -f1 "${snapshot}" > "${tmpdir}/tags.txt"
-          grep -qxF "${RUN_TAG}" "${tmpdir}/tags.txt" || fail "Tag ${RUN_TAG} is not listed on Docker Hub; skipping prune"
-
-          while IFS= read -r tag; do
-            [[ -n "$tag" ]] || continue
-            registry_get "${tag}" "${tmpdir}/manifest.json"
-            if [[ "$GET_STATUS" == "404" ]]; then
-              echo "Tag ${tag}: deleted between enumeration and fetch - skipping"
-              continue
-            fi
-            [[ "$GET_STATUS" == "200" ]] || fail "Tag ${tag}: HTTP ${GET_STATUS}; protected list incomplete, aborting prune"
-            [[ "$GET_DIGEST" =~ $DIGEST_RE ]] || fail "Tag ${tag}: Docker-Content-Digest header missing or invalid; aborting prune"
-            printf '%s\n' "$GET_DIGEST" >> "${protected}"
-            CHILDREN="$(jq -r '.manifests[]?.digest // empty' "${tmpdir}/manifest.json")" \
-              || fail "Tag ${tag}: manifest body is not valid JSON; aborting prune"
-            if [[ -n "$CHILDREN" ]]; then
-              if printf '%s\n' "$CHILDREN" | grep -qvE "${DIGEST_RE}"; then
-                fail "Tag ${tag}: invalid child digest in manifest; aborting prune"
-              fi
-              printf '%s\n' "$CHILDREN" >> "${protected}"
-            fi
-          done < "${tmpdir}/tags.txt"
-
-          sort -u "${protected}" -o "${protected}"
-          [[ -s "${protected}" ]] || fail "Protected digest list is empty; refusing to prune"
-          echo "Total protected digests: $(wc -l < "${protected}")"
-
-          # The list is only valid for the tag state it was built from.
-          tag_snapshot "${tmpdir}/snapshot-after.txt" || fail "Could not re-read Docker Hub tags; skipping prune"
-          cmp -s "${snapshot}" "${tmpdir}/snapshot-after.txt" || fail "Tags changed while the protected list was built; skipping prune"
-
-          PRUNED=0
-          NEXT="${IMAGES_BASE}?status=inactive&page_size=100"
-          while [[ -n "${NEXT}" ]]; do
-            PAGE_WITH_STATUS="$(
-              curl -sS --connect-timeout 10 --max-time 30 -w '\n%{http_code}' \
-                -H "Authorization: Bearer ${HUB_TOKEN}" "${NEXT}"
-            )" || fail "Inactive images request failed"
-            HTTP_STATUS="$(echo "${PAGE_WITH_STATUS}" | tail -n 1)"
-            PAGE="$(echo "${PAGE_WITH_STATUS}" | sed '$d')"
-
-            if [[ "${HTTP_STATUS}" == "404" ]]; then
-              echo "Inactive images API returned 404; nothing to prune."
-              break
-            fi
-            [[ "${HTTP_STATUS}" == "200" ]] || fail "Inactive images API returned HTTP ${HTTP_STATUS}"
-            jq -e '.results | type == "array"' <<< "${PAGE}" > /dev/null || fail "Inactive images response has no results array"
-
-            while read -r DIGEST; do
-              [[ -n "${DIGEST}" ]] || continue
-              if [[ ! "${DIGEST}" =~ ${DIGEST_RE} ]]; then
-                echo "::warning::Skipping malformed digest from inactive images list: ${DIGEST}"
-                continue
-              fi
-              if grep -qxF "${DIGEST}" "${protected}"; then
-                echo "Keeping currently published digest: ${DIGEST}"
-                continue
-              fi
-
-              # Re-check immediately before the delete: a tag may have been published since the snapshot.
-              tag_snapshot "${tmpdir}/snapshot-now.txt" || fail "Could not re-check tags before deleting ${DIGEST}; stopping prune"
-              cmp -s "${snapshot}" "${tmpdir}/snapshot-now.txt" || fail "Tags changed during prune; stopping before deleting ${DIGEST}"
-
-              STATUS="$(
-                curl -sS --connect-timeout 10 --max-time 30 -o /dev/null -w '%{http_code}' -X DELETE \
-                  -H "Authorization: Bearer ${HUB_TOKEN}" "${IMAGES_BASE}/${DIGEST}/"
-              )" || STATUS="000"
-              case "${STATUS}" in
-                200|202|204) echo "Pruned stale inactive image object: ${DIGEST}"; PRUNED=$((PRUNED + 1)) ;;
-                404) echo "Already gone: ${DIGEST}" ;;
-                *) fail "Unexpected HTTP ${STATUS} pruning ${DIGEST}" ;;
-              esac
-            done < <(jq -r '.results[].digest // empty' <<< "${PAGE}")
-
-            NEXT="$(jq -r '.next // empty' <<< "${PAGE}")"
-          done
-
-          echo "Pruned ${PRUNED} stale inactive image object(s)."
+          echo "Published version tags and image objects are retained for recovery."

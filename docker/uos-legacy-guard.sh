@@ -103,11 +103,12 @@ _uos_lg_print_refusal() {
     printf '%s\n' \
         "No data was changed." \
         "" \
-        "Option 1 (recommended): back up the old installation and restore it into a fresh 6.x installation." \
-        "  1. Start the UniFi 5 image with its original data and create/export a Network .unf backup." \
+        "Option 1 (recommended): restore a Network .unf backup into a fresh 6.x installation." \
+        "  1. Check the preserved 5.x data for an existing Network .unf backup, including autobackup_*.unf, and copy it outside the data directory." \
         "  2. Start :latest with a separate empty data directory and complete UniFi OS setup." \
         "  3. Restore the .unf in Network Settings, then Control Plane, then Backups." \
-        "The .unf contains Network data, not a full OS backup." \
+        "An existing .unf can be restored without the 5.x image. It contains Network data, not a full OS backup (.unifi)." \
+        "If no usable .unf exists, exporting one may require the matching 5.x image and original data; never start 5.x with 6.x data." \
         "See https://github.com/Gill-Bates/unifi-os-server#upgrading-from-5x-to-6x for details." >&2
     if [ -n "$moves" ]; then
         printf '%s\n' \

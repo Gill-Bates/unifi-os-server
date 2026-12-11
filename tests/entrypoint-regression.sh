@@ -79,6 +79,7 @@ eval "$(extract remove_generated_file_if_exact)"
 eval "$(extract write_file_atomically)"
 eval "$(extract configure_rabbitmq_legacy_startup)"
 eval "$(extract is_synology_platform)"
+eval "$(extract update_system_ip_property)"
 RABBIT_FIX="$WORK/rabbitmq"
 mkdir -p "$RABBIT_FIX"
 printf '[Service]\nExecStartPost=/vendor/policy\n' > "$RABBIT_FIX/high-tier-tuning.conf"
@@ -193,7 +194,7 @@ chk "guard: no migration flags or marker state" guard_no_code 'UOS_MIGRATE_LEGAC
 gfx fresh; expect "fresh install with empty legacy mounts" 0; chk "fresh install: no log output" test -z "$G_OUT"
 gfx current; g_v6; expect "existing v6 MongoDB and PostgreSQL data" 0; chk "existing v6: no log output" test -z "$G_OUT"
 gfx mongo; g_mongo; g_v6
-expect "v5 MongoDB plus populated v6 target refuses" 69 "Existing mongodb data: /var/lib/mongodb" "No data was changed" "Network .unf backup" "Network Settings, then Control Plane, then Backups" "not a full OS backup" "Option 1 (recommended)" "Option 2 (manual, unsupported, no warranty)" "/var/lib/mongodb -> /data/unifi/data/db"
+expect "v5 MongoDB plus populated v6 target refuses" 69 "Existing mongodb data: /var/lib/mongodb" "No data was changed" "Network .unf backup" "autobackup_*.unf" "without the 5.x image" "Network Settings, then Control Plane, then Backups" "full OS backup (.unifi)" "Option 1 (recommended)" "Option 2 (manual, unsupported, no warranty)" "/var/lib/mongodb -> /data/unifi/data/db"
 # Previously shipped bypass values cannot cause startup to continue.
 BEFORE="$(tree_hash "$FX")"; G_OUT="$(UOS_IGNORE_LEGACY=true UOS_MIGRATE_LEGACY=true uos_legacy_guard "$FX" 2>&1)"; G_RC=$?
 chk "legacy flags do not bypass the refusal" test "$G_RC" -eq 69
@@ -233,5 +234,41 @@ chk "repeated refusal returns identical output" test "$FIRST_RC" -eq "$G_RC" -a 
 chk "repeated refusal finishes in under 5 seconds" test "$SECONDS" -lt 5
 chk "findings use stable path records" grep -Eq '^FINDING mongodb /var/lib/mongodb$' <<< "$(uos_legacy_findings "$FX")"
 chk "guard under set -Eeuo pipefail" bash -c 'set -Eeuo pipefail; trap "exit 99" ERR; log_error(){ :; }; log_warn(){ :; }; log_info(){ :; }; . "$1"; r=0; uos_legacy_guard "$2" || r=$?; [ "$r" -eq 69 ]' _ "$GUARD" "$WORK/g-mongo" 2>/dev/null
+
+SYSTEM_FIX="$WORK/system-properties"; mkdir -p "$SYSTEM_FIX"
+SYSTEM_FILE="$SYSTEM_FIX/system.properties"
+SYSTEM_CANARY="$WORK/system-properties-target"
+printf 'system_ip=192.0.2.1\nother=value\n' > "$SYSTEM_FILE"
+printf 'canary remains intact\n' > "$SYSTEM_CANARY"
+chmod 640 "$SYSTEM_FILE"
+ln -s "$SYSTEM_CANARY" "$SYSTEM_FILE.tmp"
+SYSTEM_INODE="$(stat -c '%i' "$SYSTEM_FILE")"
+SYSTEM_MODE="$(stat -c '%a' "$SYSTEM_FILE")"
+SYSTEM_OWNER="$(stat -c '%u:%g' "$SYSTEM_FILE")"
+system_ip_keeps_inode() { grep -Fxq 'system_ip=192.0.2.2' "$SYSTEM_FILE" && [ "$(stat -c '%i' "$SYSTEM_FILE")" = "$SYSTEM_INODE" ]; }
+system_properties_keep_metadata() {
+    [ "$(stat -c '%u:%g' "$SYSTEM_FILE")" = "$SYSTEM_OWNER" ] && [ "$(stat -c '%a' "$SYSTEM_FILE")" = "$SYSTEM_MODE" ]
+}
+update_system_ip_property "$SYSTEM_FILE" 192.0.2.2
+chk "system IP update leaves a planted fixed-name symlink and target untouched" test -L "$SYSTEM_FILE.tmp" -a "$(cat "$SYSTEM_CANARY")" = 'canary remains intact'
+chk "system IP update writes the value through the original inode" system_ip_keeps_inode
+chk "system IP update preserves owner and mode" system_properties_keep_metadata
+chk "system IP update removes its randomized staging file" bash -c '! find "$1" -maxdepth 1 -name "system.properties.tmp.*" -print -quit | grep -q .' _ "$SYSTEM_FIX"
+
+printf 'system_ip=192.0.2.1\nother=value\n' > "$SYSTEM_FILE"
+SYSTEM_BEFORE="$(cat "$SYSTEM_FILE")"
+no_system_ip_update() { ! update_system_ip_property "$1" "$2"; }
+sed() { return 73; }
+chk "system IP update reports a staging error" no_system_ip_update "$SYSTEM_FILE" 192.0.2.2
+unset -f sed
+chk "staging failure leaves original properties unchanged" test "$(cat "$SYSTEM_FILE")" = "$SYSTEM_BEFORE"
+chk "staging failure cleans its randomized file" bash -c '! find "$1" -maxdepth 1 -name "system.properties.tmp.*" -print -quit | grep -q .' _ "$SYSTEM_FIX"
+
+cat() { return 73; }
+chk "system IP update reports a publish error" no_system_ip_update "$SYSTEM_FILE" 192.0.2.2
+unset -f cat
+chk "publish failure cleans its randomized file" bash -c '! find "$1" -maxdepth 1 -name "system.properties.tmp.*" -print -quit | grep -q .' _ "$SYSTEM_FIX"
+chk "publish failure keeps the original inode, owner and mode" system_properties_keep_metadata
+
 printf '%s passed, %s failed\n' "$N_PASS" "$N_FAIL"
 [ "$N_FAIL" -eq 0 ]
