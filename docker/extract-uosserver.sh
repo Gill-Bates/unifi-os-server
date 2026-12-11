@@ -127,7 +127,7 @@ wait_for_storage_stable() {
 [[ -n "${UOS_INSTALLER_URL:-}" ]] || error "UOS_INSTALLER_URL environment variable is required"
 validate_installer_url "$UOS_INSTALLER_URL"
 
-[[ -d "$OUTPUT_DIR" ]] || error "Output directory $OUTPUT_DIR is not mounted. Mount it with -v /host/path:/output"
+mountpoint -q "$OUTPUT_DIR" || error "Output directory $OUTPUT_DIR is not mounted. Mount it with -v /host/path:/output"
 check_output_is_fresh "$OUTPUT_DIR" || error "Output directory already contains a published extraction"
 
 if [[ ! -x "$INSTALLER_PATH" ]]; then

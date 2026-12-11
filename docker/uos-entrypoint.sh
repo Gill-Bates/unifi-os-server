@@ -97,6 +97,42 @@ write_uos_uuid() {
     printf '%s\n' "$uuid" > /data/uos_uuid
 }
 
+# Same rule as _valid_host in uos_diagnostics/checks/configuration.py: IPv4, IPv6 or a DNS host name.
+is_valid_system_ip() {
+    local value="$1" octet label group head rest
+    local -a parts
+    if [[ "$value" == *:* ]]; then
+        [[ "$value" =~ ^[0-9A-Fa-f:]+$ && "$value" != *:::* && "$value" != *[!:]: ]] || return 1
+        if [[ "$value" == *::* ]]; then
+            head="${value%%::*}"
+            rest="${value#*::}"
+            [[ "$rest" != *::* ]] || return 1
+            IFS=: read -ra parts <<<"${head}:${rest}"
+            ((${#parts[@]} <= 7)) || return 1
+        else
+            IFS=: read -ra parts <<<"$value"
+            ((${#parts[@]} == 8)) || return 1
+        fi
+        for group in "${parts[@]}"; do
+            [[ -z "$group" || "$group" =~ ^[0-9A-Fa-f]{1,4}$ ]] || return 1
+        done
+        return 0
+    fi
+    if [[ "$value" =~ ^[0-9]+(\.[0-9]+){3}$ ]]; then
+        IFS=. read -ra parts <<<"$value"
+        for octet in "${parts[@]}"; do
+            [[ "$octet" =~ ^(0|[1-9][0-9]{0,2})$ ]] && ((octet <= 255)) || return 1
+        done
+        return 0
+    fi
+    ((${#value} <= 253)) || return 1
+    [[ "$value" != *. && "$value" != .* && "$value" != *..* ]] || return 1
+    IFS=. read -ra parts <<<"$value"
+    for label in "${parts[@]}"; do
+        [[ "$label" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]] || return 1
+    done
+    [[ ! "${parts[${#parts[@]} - 1]}" =~ ^[0-9]+$ ]]
+}
 validate_system_ip() {
     local system_ip="$1"
 
@@ -105,10 +141,7 @@ validate_system_ip() {
         exit 1
     fi
 
-    # Conservative allowlist for adoption targets. This blocks control chars,
-    # shell-breaking input, and leading-dash hostnames, but is not a full
-    # RFC-compliant host/IP parser.
-    if ! printf '%s' "$system_ip" | grep -Eq '^([A-Za-z0-9][A-Za-z0-9.-]*|[0-9a-fA-F:]+)$'; then
+    if ! is_valid_system_ip "$system_ip"; then
         log_error "Invalid UOS_SYSTEM_IP: $system_ip"
         exit 1
     fi

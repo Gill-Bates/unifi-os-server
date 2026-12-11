@@ -80,6 +80,7 @@ eval "$(extract write_file_atomically)"
 eval "$(extract configure_rabbitmq_legacy_startup)"
 eval "$(extract is_synology_platform)"
 eval "$(extract update_system_ip_property)"
+eval "$(extract is_valid_system_ip)"
 RABBIT_FIX="$WORK/rabbitmq"
 mkdir -p "$RABBIT_FIX"
 printf '[Service]\nExecStartPost=/vendor/policy\n' > "$RABBIT_FIX/high-tier-tuning.conf"
@@ -293,5 +294,17 @@ PATH="$SYSTEM_PUBLISH_FAIL_BIN:$PATH" chk "system IP update reports a publish er
 chk "publish failure cleans its randomized file" no_system_ip_staging_files "$SYSTEM_FIX"
 chk "publish failure keeps the original inode, owner and mode" system_properties_keep_metadata
 
+# --- UOS_SYSTEM_IP: entrypoint and diagnostics share one rule -----------------------------
+SYSTEM_IP_CASES=(192.0.2.1 10.0.0.255 unifi.example.com nas 2001:db8::1 ::1 :: fe80::1 1:2:3:4:5:6:7:8 1:2:3:4:5:6:7::
+    999.999.999.999 192.0.2 01.2.3.4 host..example host.example. -host ::::: 1:::2 1::2::3 1:2:3:4:5:6:7:8: 1:2:3:4:5:6:7:8:9 12345::1 example.123)
+system_ip_parity() {
+    local value want got
+    for value in "${SYSTEM_IP_CASES[@]}"; do
+        want="$(PYTHONPATH="$(dirname "$ENTRY")" python3 -c 'import sys; from uos_diagnostics.checks.configuration import _valid_host; print(int(_valid_host(sys.argv[1])))' "$value")"
+        if is_valid_system_ip "$value"; then got=1; else got=0; fi
+        [ "$got" = "$want" ] || { printf 'mismatch for %s: entrypoint %s, diagnostics %s\n' "$value" "$got" "$want" >&2; return 1; }
+    done
+}
+chk "UOS_SYSTEM_IP validation agrees with the diagnostics on valid and invalid values" system_ip_parity
 printf '%s passed, %s failed\n' "$N_PASS" "$N_FAIL"
 [ "$N_FAIL" -eq 0 ]
