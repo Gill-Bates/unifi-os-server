@@ -8,10 +8,6 @@
 # Handles enable-linger by creating the linger file directly
 set -eu
 
-# assert_valid_user validates that $1 is a non-empty, safe username and exits
-# on failure.  Covers the require_user check (empty string) as the first arm of
-# the case.  Separate require_user was functionally redundant — merged here with
-# a distinct message for the empty case to preserve diagnostic clarity.
 assert_valid_user() {
     case "$1" in
         "")

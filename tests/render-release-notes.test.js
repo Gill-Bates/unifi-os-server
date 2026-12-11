@@ -297,6 +297,10 @@ test('a paragraph inside a list item keeps its bullet and nested paragraphs stay
 test('pre keeps its line breaks in a fence longer than any backtick run; inline code uses backticks', () => {
   assert.equal(htmlToMarkdown('<pre><code>a *b*\n  c &lt;d&gt;\n\n\n-</code></pre>'), '```\na *b*\n  c <d>\n\n\n-\n```');
   assert.equal(htmlToMarkdown('<pre>x ``` y<br>z</pre>'), '````\nx ``` y\nz\n````');
+  const hostilePre = '<pre>first\n````\n![image](https://example.test/image.png)\n@name\n`````\nlast</pre>';
+  const renderedPre = htmlToMarkdown(hostilePre);
+  assert.match(renderedPre, /^``````\n[\s\S]*\n``````$/);
+  assert.match(renderedPre, /\n````\n!\[image\]\(https:\/\/example\.test\/image\.png\)\n@name\n`````\n/);
   assert.equal(htmlToMarkdown('<ul><li><pre>a\nb</pre></li></ul>'), '- ```\n  a\n  b\n  ```');
   assert.equal(htmlToMarkdown('<p>run <code>a_b |`c</code> now</p>'), 'run ``a_b |`c`` now');
   assert.equal(htmlToMarkdown('<code>`x`</code>'), '`` `x` ``');

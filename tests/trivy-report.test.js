@@ -8,7 +8,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { prepareTrivyReport, selectTrivyReports } = require('../.github/scripts/trivy-report.js');
+const { prepareTrivyReport, selectTrivyReports, validateStructure } = require('../.github/scripts/trivy-report.js');
 
 const imageId = `sha256:${'1'.repeat(64)}`;
 const imageDigest = `sha256:${'2'.repeat(64)}`;
@@ -52,6 +52,20 @@ test('valid report: counts findings and drops build history and image environmen
 test('a genuine zero-finding report needs a scanned OS package result', () => {
   const result = prepare(report({ Results: [osResult()] }));
   assert.deepEqual([result.ok, result.critical, result.high], [true, 0, 0]);
+});
+
+test('structure validation rejects incomplete scans and accepts valid zero and nonzero scans', () => {
+  for (const bad of [
+    report({ Results: undefined }),
+    report({ Results: null }),
+    report({ Results: [] }),
+    report({ Results: [{ Target: 'app', Class: 'lang-pkgs', Type: 'npm' }] }),
+    report({ Results: [osResult({ Vulnerabilities: [null] })] })
+  ]) {
+    assert.notEqual(validateStructure(bad), null);
+  }
+  assert.equal(validateStructure(report({ Results: [osResult()] })), null);
+  assert.equal(validateStructure(report()), null);
 });
 
 test('empty, missing or OS-less results prove nothing and are invalid, not zero', () => {

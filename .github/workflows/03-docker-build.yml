@@ -359,11 +359,15 @@ jobs:
             invalid_result "no scan result file was produced"
           fi
 
-          if ! jq -e '
-            type == "object" and has("SchemaVersion")
-            and ((.Results // []) | type == "array")
-            and all((.Results // [])[]; ((.Vulnerabilities // []) | type == "array"))
-          ' "$RESULT_FILE" > /dev/null 2>&1; then
+          if ! node -e '
+            const fs = require("node:fs");
+            const { validateStructure } = require("./.github/scripts/trivy-report.js");
+            try {
+              process.exitCode = validateStructure(JSON.parse(fs.readFileSync(process.argv[1], "utf8"))) ? 1 : 0;
+            } catch {
+              process.exitCode = 1;
+            }
+          ' "$RESULT_FILE"; then
             invalid_result "result file is not a valid Trivy JSON report"
           fi
 

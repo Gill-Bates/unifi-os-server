@@ -9,7 +9,6 @@
 # while it lays down unit files in the image filesystem.
 LOG_FILE="/var/log/systemctl-stub.log"
 
-# Debug logging
 echo "[systemctl-stub] Called with: $*" >> "$LOG_FILE" 2>/dev/null || true
 
 command="${1:-}"

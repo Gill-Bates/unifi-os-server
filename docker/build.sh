@@ -120,7 +120,6 @@ load_dotenv_defaults() {
 
 load_dotenv_defaults
 
-# Set defaults for anything still unset
 IMAGE_NAME="${IMAGE_NAME:-giiibates/unifi-os-server}"
 PLATFORMS="${PLATFORMS:-linux/amd64,linux/arm64}"
 PUSH="${PUSH:-true}"
@@ -177,9 +176,7 @@ COMPOSE_BASE_DIR=""
 COMPOSE_CLEANUP_IMAGE=""
 HOST_ARCH=""
 
-#######################################
 # LOGGING (all to stderr to not pollute stdout for return values)
-#######################################
 
 log() {
     printf '%s %b[build]%b %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${GREEN}" "${NC}" "$*" >&2
@@ -202,9 +199,7 @@ fatal() {
     exit 1
 }
 
-#######################################
 # ARTIFACT DIRECTORY
-#######################################
 
 # Resolve BUILD_ARTIFACTS_DIR on first use and make sure it exists.
 # An unset value is minted with mktemp -d (mode 0700, unpredictable name) so a
@@ -221,9 +216,7 @@ ensure_artifacts_dir() {
     mkdir -p "$BUILD_ARTIFACTS_DIR" || fatal "Could not create artifacts directory: $BUILD_ARTIFACTS_DIR"
 }
 
-#######################################
 # CONTAINER STATE MODEL
-#######################################
 
 get_container_state() {
     local container_name="$1"
@@ -307,9 +300,7 @@ print_container_state() {
     done < <(format_container_state "$container_name" "$prefix")
 }
 
-#######################################
 # FAILURE PRESERVATION
-#######################################
 
 # Gate evidence from inside the running container: listener owners, unit properties, the uid of
 # every notify unit's MainPID and the full healthcheck output. Every capture is bounded and tolerant.
@@ -497,9 +488,7 @@ preserve_failure() {
     warn "Failure artifacts saved to: ${prefix}*"
 }
 
-#######################################
 # CLEANUP
-#######################################
 
 cleanup() {
     local exit_code="${1:-$?}"
@@ -557,9 +546,7 @@ remove_from_cleanup() {
     cleanup_containers=("${new_array[@]}")
 }
 
-#######################################
 # UTILITIES
-#######################################
 
 require_cmd() {
     command -v "$1" >/dev/null 2>&1 || fatal "Missing required command: $1"
@@ -685,9 +672,7 @@ can_emulate_arch() {
 
 init_host_arch
 
-#######################################
 # URL CONFIGURATION
-#######################################
 
 fetch_urls_from_api() {
     log "Fetching latest URLs from Ubiquiti API..."
@@ -831,9 +816,7 @@ installer_url_for_arch() {
     esac
 }
 
-#######################################
 # PHASE 1: BUILD EXTRACTOR IMAGE
-#######################################
 
 build_extractor_image() {
     local arch="$1"
@@ -855,9 +838,7 @@ build_extractor_image() {
     printf -v "$__out" '%s' "$extractor_image_tag"
 }
 
-#######################################
 # PHASE 2: RUN EXTRACTION (STATE-AWARE)
-#######################################
 
 run_extraction() {
     local arch="$1"
@@ -1056,9 +1037,7 @@ run_extraction() {
     printf -v "$__out" '%s' "${output_dir}/uosserver.tar"
 }
 
-#######################################
 # PHASE 3: LOAD EXTRACTED IMAGE
-#######################################
 
 load_extracted_image() {
     local arch="$1"
@@ -1129,9 +1108,7 @@ load_extracted_image() {
     printf -v "$__out" '%s' "$target_tag"
 }
 
-#######################################
 # PHASE 4: BUILD RUNTIME IMAGE
-#######################################
 
 build_runtime_image() {
     local arch="$1"
@@ -1192,9 +1169,7 @@ tag_local_aliases() {
     fi
 }
 
-#######################################
 # PHASE 5: VALIDATE RUNTIME IMAGE
-#######################################
 
 # Poll the release gate until it opens or the wall-clock deadline passes. The gate combines the
 # in-container `healthcheck` with probes from the host and names no UniFi unit, port or cluster.
@@ -1578,10 +1553,8 @@ validate_runtime_image() {
     printf -v "$__out" '%s' "passed"
 }
 
-#######################################
 # BUILD PROVENANCE
 # Records build metadata for reproducibility and audit trails
-#######################################
 
 write_build_provenance() {
     local arch="$1"
@@ -1645,9 +1618,7 @@ write_build_provenance() {
         }' > "$provenance_file"
 }
 
-#######################################
 # MAIN BUILD FLOW
-#######################################
 
 build_arch_image() {
     local arch="$1"
@@ -1733,9 +1704,7 @@ build_arch_image() {
     log "╚══════════════════════════════════════════════════════════════╝"
 }
 
-#######################################
 # PUBLISH MANIFESTS
-#######################################
 
 publish_manifests() {
     if [[ "$PUSH" != "true" ]]; then
@@ -1779,9 +1748,7 @@ publish_manifests() {
     # build.sh has no Hub credentials and cannot delete remote tags directly.
 }
 
-#######################################
 # MAIN
-#######################################
 
 main() {
     require_cmd docker

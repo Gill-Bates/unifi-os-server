@@ -142,7 +142,8 @@ function htmlToMarkdown(html) {
 
   function finishPre() {
     const content = pre.buf.replace(/^\n+/, '').replace(/\s+$/, '');
-    const fence = backtickFence(content, 3);
+    const longestRun = (content.match(/`+/g) || []).reduce((longest, run) => Math.max(longest, run.length), 0);
+    const fence = '`'.repeat(Math.max(3, longestRun + 1));
     const indent = itemIndent();
     const lines = [fence, ...content.split('\n'), fence];
     // Held back from the line cleanup below, which would trim and merge code lines.

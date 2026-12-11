@@ -19,9 +19,7 @@ set -Eeuo pipefail
 # swallowing the very error it was meant to report.
 trap 'printf "[entrypoint] ERROR at %s:%s — command: %s\n" "${BASH_SOURCE[0]:-unknown}" "$LINENO" "$BASH_COMMAND" >&2' ERR
 
-# -----------------------------------------------------------------------------
 # Colors & Formatting
-# -----------------------------------------------------------------------------
 if [ -t 1 ] || [ "${FORCE_COLOR:-}" = "1" ]; then
     C_RESET="\033[0m"
     C_BOLD="\033[1m"
@@ -38,9 +36,7 @@ else
     C_GREEN="" C_YELLOW="" C_RED="" C_WHITE="" C_GRAY=""
 fi
 
-# -----------------------------------------------------------------------------
 # Banner
-# -----------------------------------------------------------------------------
 printf '%b' "${C_BLUE}${C_BOLD}"
 cat << 'BANNER'
              _    ___ _                                                     
@@ -55,9 +51,7 @@ printf "  ${C_GRAY}────────────────────�
 printf "  ${C_DIM}UniFi OS Server${C_RESET}  ${C_CYAN}https://github.com/Gill-Bates/unifi-os-server${C_RESET}\n"
 printf "  ${C_GRAY}────────────────────────────────────────────────────${C_RESET}\n\n"
 
-# -----------------------------------------------------------------------------
 # Logging helpers (no timestamps; the container runtime adds them to logs)
-# -----------------------------------------------------------------------------
 log_section() {
     echo ""
     printf "  ${C_BLUE}${C_BOLD}▶ %s${C_RESET}\n" "$*"
@@ -199,9 +193,7 @@ is_synology_platform() {
     [ "$1" = "synology" ] || [ "$1" = "synology-legacy" ]
 }
 
-# -----------------------------------------------------------------------------
 # Validate required environment variables (fail-fast)
-# -----------------------------------------------------------------------------
 if [ -z "${UOS_SERVER_VERSION:-}" ]; then
     log_error "UOS_SERVER_VERSION is not set"
     exit 1

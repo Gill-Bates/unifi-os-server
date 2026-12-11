@@ -216,4 +216,4 @@ function selectTrivyReports({ summary, readReport, imageFor, urlFor }) {
   return { trivy, assets, warnings };
 }
 
-module.exports = { prepareTrivyReport, selectTrivyReports };
+module.exports = { prepareTrivyReport, selectTrivyReports, validateStructure };
