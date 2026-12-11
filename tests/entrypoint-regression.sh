@@ -30,12 +30,19 @@ eval "$(extract list_pg_clusters)"
 CODE="$(grep -vE '^[[:space:]]*#' "$ENTRY")"
 no_code() { ! grep -Eqi "$1" <<< "$CODE"; }
 
-# --- the entrypoint contains no PostgreSQL write path ---------------------------------
-chk "no initdb, createdb, createuser, dropdb or dropuser" no_code '\b(initdb|createdb|createuser|dropdb|dropuser)\b'
-chk "no psql, pg_ctl or pg_isready" no_code '\b(psql|pg_ctl|pg_isready)\b'
-chk "no DROP, CREATE USER or GRANT statement" no_code '\b(drop (database|role|user|table)|create (user|role|database)|grant all)\b'
-chk "no preseed function, marker or database list" no_code 'preseed|db_configs|select_pg_major|select_pg_cluster|find_pg_preseed_marker|pg_instance_conn'
-chk "no write to the PostgreSQL or MongoDB data trees" no_code '\b(chown|chmod|mkdir|touch|rm|mv|cp)\b[^|;&]*(/var/lib/postgresql|/data/postgresql|/var/lib/mongodb|/data/unifi/data)'
+# --- 5.x data preparation: MongoDB ownership and the PostgreSQL preseed --------------------
+chk "MongoDB data directory is chowned to mongodb:mongodb" grep -Fq 'chown -R mongodb:mongodb "/var/lib/mongodb"' "$ENTRY"
+chk "the MongoDB chown only runs for a mounted directory with the wrong owner" grep -Eq '^if \[ -d "/var/lib/mongodb" \] && \[ "\$\(stat -c' "$ENTRY"
+chk "the PostgreSQL preseed runs only without its marker" grep -Fq 'if [ ! -f "$PRESEED_MARKER" ]; then' "$ENTRY"
+chk "a failed preseed is fatal" bash -c 'grep -A20 "if preseed_postgres; then" "$1" | grep -Fq "exit 1"' _ "$ENTRY"
+eval "$(extract select_pg_major)"
+PGSEL="$WORK/pg-select"; rm -rf "$PGSEL"; mkdir -p "$PGSEL/usr/lib/postgresql/14/bin" "$PGSEL/usr/lib/postgresql/16/bin" "$PGSEL/var/lib/postgresql/14/main"
+: > "$PGSEL/usr/lib/postgresql/14/bin/postgres"; : > "$PGSEL/usr/lib/postgresql/16/bin/postgres"; chmod +x "$PGSEL"/usr/lib/postgresql/*/bin/postgres
+echo 14 > "$PGSEL/var/lib/postgresql/14/main/PG_VERSION"
+chk "an existing cluster wins over a newer installed major" test "$(select_pg_major "$PGSEL")" = 14
+echo 16 > "$PGSEL/var/lib/postgresql/14/main/PG_VERSION"
+pg_refused() { ! select_pg_major "$1" >/dev/null; }
+chk "a PG_VERSION that contradicts its directory is refused" pg_refused "$PGSEL"
 chk "the entrypoint parses" bash -n "$ENTRY"
 
 # --- cluster listing is read-only on a simulated 5.x and a fresh 6.0.24 layout -----------
