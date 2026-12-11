@@ -130,15 +130,17 @@ class ServicesTest(SimTestCase):
         self.assertEqual(len(calls), 1)
         self.assertNotIn("MongoDB", supporting)
         self.assertNotIn("MongoDB (internal)", listener_rows)
+        self.assertNotIn("27117/tcp", listener_rows)
         self.assertNotIn("MongoDB data", volume_rows)
+        self.assertNotIn("Unused MongoDB path", volume_rows)
         self.assertNotIn("MongoDB data dir", volume_rows)
 
         self.sim.set_unit("unifi-mongodb", "active", "enabled")
         calls, supporting, listener_rows, volume_rows = self.run_mongodb_checks_for_version("10.1.89-34117-1")
         self.assertEqual(len(calls), 1)
         self.assertEqual(supporting["MongoDB"].status, Status.OK)
-        self.assertEqual(listener_rows["MongoDB (internal)"].status, Status.OK)
-        self.assertIn("MongoDB data", volume_rows)
+        self.assertEqual(listener_rows["27117/tcp"].status, Status.OK)
+        self.assertIn("Unused MongoDB path", volume_rows)
         self.assertIn("MongoDB data dir", volume_rows)
 
     def test_unknown_network_version_reports_mongodb_as_unknown(self):
@@ -167,8 +169,9 @@ class ServicesTest(SimTestCase):
             self.assertIn("exit status 1", rows[label].note)
 
     def test_new_unifi_services_are_optional_checks(self):
+        self.sim.set_unit("unifi-innerspace", "active", "enabled")
         rows = support.rows_of(services.build_unifi(support.make_context(self.sim)))
-        self.assertEqual(rows["UniFi Innerspace"].status, Status.NA)
+        self.assertEqual(rows["UniFi Innerspace"].status, Status.OK)
         self.assertEqual(rows["UniFi Identity"].status, Status.NA)
 
     def test_restart_count_threshold(self):
