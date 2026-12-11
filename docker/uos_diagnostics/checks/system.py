@@ -24,8 +24,10 @@ def build(ctx: Context) -> Section:
         )
 
     comm = ctx.rootfs.read_text("/proc/1/comm")
-    pid1 = comm.rstrip("\n") if comm is not None else "unknown"
-    if pid1 == "systemd":
+    pid1 = comm.rstrip("\n") if comm is not None else None
+    if pid1 is None:
+        rows.append(unknown("PID 1", "/proc/1/comm not readable — init system not determinable"))
+    elif pid1 == "systemd":
         rows.append(ok("PID 1", "systemd"))
     else:
         rows.append(

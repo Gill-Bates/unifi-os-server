@@ -54,7 +54,7 @@ def build(ctx: Context) -> Section:
         return _section(CheckResult(Status.UNKNOWN, "Journal", f"Journal unavailable — error status unknown ({why})"))
 
     raw = result.stdout
-    raw_count = len(raw.split("\n")) if raw else 0
+    raw_count = len(raw.splitlines())
     lines = [line for line in strip_ctl(raw).split("\n") if not NOISE.search(line)] if raw else []
     count = sum(1 for line in lines if line.strip())
     if count == 0:

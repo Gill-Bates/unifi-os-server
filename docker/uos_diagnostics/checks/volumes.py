@@ -92,6 +92,16 @@ def _unused_db(ctx: Context, path: str) -> Optional[CheckResult]:
     )
 
 
+def _mounted_parent(ctx: Context, path: str) -> Optional[str]:
+    """Nearest ancestor of path (never '/') that is itself a mountpoint, so a volume above it persists the data."""
+    parent = path.rsplit("/", 1)[0]
+    while parent:
+        if ctx.runner.run(["mountpoint", "-q", ctx.rootfs.path(parent)]).ok:
+            return parent
+        parent = parent.rsplit("/", 1)[0]
+    return None
+
+
 def _volume_row(ctx: Context, path: str, label: str) -> CheckResult:
     mnt = ctx.rootfs.path(path)
     unused = _unused_db(ctx, path) if path in _DB_PATHS else None
@@ -103,7 +113,7 @@ def _volume_row(ctx: Context, path: str, label: str) -> CheckResult:
     if not mount.ran:
         ctx.volume_state[path] = "unknown"
         return unknown(label, f"mount state unknown ({mount.reason}: {mnt})")
-    if mount.ok:
+    if mount.ok or _mounted_parent(ctx, path):
         ctx.volume_state[path] = "mounted"
         return _mounted_row(ctx, label, mnt)
     ctx.volume_state[path] = "not-mounted"

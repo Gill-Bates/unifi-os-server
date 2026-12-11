@@ -24,8 +24,9 @@ def _hints(row: CheckResult, unit: str) -> CheckResult:
 def build(ctx: Context) -> Section:
     ctx.systemd.ensure_reachable()
     listing = ctx.systemd.call(["--failed", "--plain", "--no-legend", "--no-pager"])
-    if not listing.ran:
-        return Section(TITLE, [unknown("Failed units", f"{listing.reason} — start limits not checked")])
+    if not listing.ok:
+        why = listing.reason or f"exit status {listing.rc}"
+        return Section(TITLE, [unknown("Failed units", f"{why} — start limits not checked")])
     units: list[str] = []
     for line in listing.stdout.splitlines():
         fields = line.replace("●", " ").replace("*", " ").split()
@@ -38,7 +39,9 @@ def build(ctx: Context) -> Section:
             rows.append(unknown(unit, f"Result not readable ({reason})"))
         elif props.get("Result") == "start-limit-hit":
             rows.append(_hints(fail(unit, f"start-limit-hit (ActiveState={props.get('ActiveState', '?')})"), unit))
-    if not rows:
+    if len(units) > MAX_UNITS:
+        rows.append(unknown("Failed units", f"only the first {MAX_UNITS} of {len(units)} failed units were checked"))
+    elif not rows:
         note = f"none of {len(units)} failed unit(s) is in start-limit-hit" if units else "no failed unit"
         rows.append(ok("Failed units", note))
     return Section(TITLE, rows)

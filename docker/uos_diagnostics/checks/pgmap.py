@@ -32,6 +32,7 @@ SS_UNIX_FIELDS = 8  # netid, state, recv-q, send-q, local, inode, peer, peer ino
 PROC_TCP_FIELDS = 10  # up to the inode column
 _UNIT_REF = re.compile(r"\Apostgresql@([0-9]+(?:\.[0-9]+)?-[A-Za-z0-9_.-]+?)(?:\.service)?\Z")
 _PIDS = re.compile(r"pid=([0-9]+)")
+_LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
 _LOOPBACK = ("127.0.0.1", "[::1]", "::1", "[::ffff:127.0.0.1]")
 _PROC_LOOPBACK = ("0100007F", "00000000000000000000000001000000")
 
@@ -79,7 +80,17 @@ def _read_component(ctx: Context, unit: str) -> tuple[Optional[Component], str]:
 
 
 def _by_port(clusters: list[PgInstance]) -> dict[int, PgInstance]:
-    return {inst.port: inst for inst in clusters if inst.port}
+    """Clusters by port; a port shared by several clusters identifies none of them."""
+    ports = [inst.port for inst in clusters if inst.port]
+    return {inst.port: inst for inst in clusters if inst.port and ports.count(inst.port) == 1}
+
+
+def _serves_socket(inst: PgInstance, clusters: list[PgInstance], served: str) -> bool:
+    if not inst.port or not served.endswith(f"/.s.PGSQL.{inst.port}"):
+        return False
+    if sum(1 for other in clusters if other.port == inst.port) == 1:
+        return True
+    return inst.socket_dir is not None and served == f"{inst.socket_dir.rstrip('/')}/.s.PGSQL.{inst.port}"
 
 
 def _tcp_ss(ctx: Context, pids: set[int], clusters: list[PgInstance]) -> Optional[dict[str, Evidence]]:
@@ -114,7 +125,7 @@ def _unix_ss(ctx: Context, pids: set[int], clusters: list[PgInstance]) -> Option
         owners = {int(pid) for pid in _PIDS.findall(users)}
         served = server_of.get(fields[7], "")
         for inst in clusters:
-            if inst.port and owners & pids and served.endswith(f"/.s.PGSQL.{inst.port}"):
+            if owners & pids and _serves_socket(inst, clusters, served):
                 text = f"connected unix socket of pid {min(owners & pids)} to {served} (ss -xp)"
                 found[inst.name] = Evidence("connection", text)
     return found
@@ -148,11 +159,15 @@ def _settings(ctx: Context, pids: set[int], clusters: list[PgInstance]) -> dict[
     ports = _by_port(clusters)
     found: dict[str, Evidence] = {}
     for pid in sorted(pids):
-        for item in (ctx.rootfs.read_text(f"/proc/{pid}/environ", 65536) or "").split("\0"):
-            key, _, value = item.partition("=")
-            inst = ports.get(int(value)) if key == "PGPORT" and value.isdigit() else None
-            if inst:
-                found[inst.name] = Evidence("setting", f"PGPORT={value} in the environment of pid {pid}")
+        env = dict(
+            item.partition("=")[::2] for item in (ctx.rootfs.read_text(f"/proc/{pid}/environ", 65536) or "").split("\0")
+        )
+        host, value = env.get("PGHOST", ""), env.get("PGPORT", "")
+        if host and not host.startswith("/") and host not in _LOCAL_HOSTS:
+            continue  # the client talks to another server; the local cluster on that port is not its target
+        inst = ports.get(int(value)) if value.isdigit() else None
+        if inst:
+            found[inst.name] = Evidence("setting", f"PGPORT={value} in the environment of pid {pid}")
     return found
 
 

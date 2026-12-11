@@ -366,6 +366,10 @@ class VolumeTest(SimTestCase):
         self.assertIn("not bind-mounted", result.out)
         self.assertEqual(result.counts(), (0, 1))
 
+    def test_volume_above_the_data_path_counts_as_persistent(self):
+        self.sim.set_mounts([v for v in support.VOLUMES if v != "var/lib/postgresql"] + ["var/lib"])
+        self.assertNotIn("not bind-mounted", self.sim.run().out)
+
     def test_free_space_thresholds(self):
         self.sim.write("df.map", f"{self.sim.fx}/srv 1048576\n{self.sim.fx}/var/log 5242880\n")
         result = self.sim.run()
@@ -551,6 +555,13 @@ class StartLimitTest(SimTestCase):
         out = self.sim.run().out
         self.assertNotIn("start-limit-hit (ActiveState", out)
         self.assertIn("none of 1 failed unit(s) is in start-limit-hit", out)
+
+    def test_more_failed_units_than_the_limit_are_reported_as_unchecked(self):
+        for number in range(startlimit.MAX_UNITS + 1):
+            self.limit(unit=f"unit-{number}", result="exit-code")
+        out = self.sim.run().out
+        self.assertIn(f"only the first {startlimit.MAX_UNITS} of {startlimit.MAX_UNITS + 1}", out)
+        self.assertNotIn("none of", out)
 
     def test_no_failed_unit_is_ok(self):
         self.assertIn("no failed unit", self.sim.run().out)

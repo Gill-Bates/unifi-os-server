@@ -111,10 +111,13 @@ def _row(ctx: Context, ids: Ids, label: str, paths: list[str], expect: Expect) -
     if first_unknown:
         path, owner, why = first_unknown
         return _hints(unknown(label, f"{path} is owned by {owner[0]}:{owner[1]}; {why}"), path, owner, expect)
+    for path, (uid, gid) in found:
+        if gid not in ids.groups:
+            row = warn(label, f"{path} has gid {gid}, which does not resolve to a group (owner {uid}:{gid})")
+            return row.hint(
+                f"Seen: gid {gid} of {path} is not in the group file. Next: compare with 'getent group {gid}'."
+            )
     path, (uid, gid) = found[0]
-    if gid not in ids.groups:
-        row = warn(label, f"{path} has gid {gid}, which does not resolve to a group (owner {uid}:{gid})")
-        return row.hint(f"Seen: gid {gid} of {path} is not in the group file. Next: compare with 'getent group {gid}'.")
     return ok(label, f"{uid}:{gid} {ids.users.get(uid, '?')} ({path})")
 
 

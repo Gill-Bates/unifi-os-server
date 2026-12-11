@@ -38,6 +38,8 @@ def analyze_journal(ctx: Context, unit: str) -> list[Detail]:
     result = ctx.runner.run(["journalctl", "-u", unit, "-n", "40", "--no-pager", "--output=short-iso"])
     if not result.ran:
         return [Detail("detail", f"Journal NOT CHECKABLE for {unit} ({result.reason}).")]
+    if not result.ok:
+        return [Detail("detail", f"Journal NOT CHECKABLE for {unit} ({result.reason}).")]
     if not result.stdout:
         return [Detail("detail", f"No journal data for {unit}.")]
     details = [Detail("detail", "Last journal entries:")]

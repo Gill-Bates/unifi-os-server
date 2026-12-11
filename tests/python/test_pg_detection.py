@@ -471,6 +471,11 @@ class MappingTest(SimTestCase):
         self.assertEqual(row.status, Status.OK)
         self.assertIn("setting proven: PGPORT=5434", row.note)
 
+    def test_pgport_with_a_remote_pghost_is_no_evidence_for_the_local_cluster(self):
+        self.props("")
+        self.sim.write("proc/700/environ", "PGHOST=db.example.net\0PGPORT=5434\0")
+        self.assertNotIn("ulp-go → 14-apps", self.rows())
+
     def test_components_without_any_reference_give_one_fact(self):
         rows = self.rows()
         self.assertEqual([k for k in rows if "→" in k], [])
