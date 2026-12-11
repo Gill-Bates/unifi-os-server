@@ -6,8 +6,9 @@
 
 """UniFi Services and Supporting Services; one rule for every service list."""
 
+import re
 from dataclasses import dataclass
-from typing import Union
+from typing import Optional, Union
 
 from ..context import Context, Environment
 from ..detect import NO_CLUSTER, NO_SERVER, SERVER_HINT
@@ -21,6 +22,8 @@ UNIFI_UNITS = [
     ("ucs-agent", "Credential Server Agent", False),
     ("unifi-directory", "UniFi Directory", False),
     ("unifi-credential-server", "Credential Server", False),
+    ("unifi-innerspace", "UniFi Innerspace", False),
+    ("unifi-identity-update", "UniFi Identity", False),
 ]
 
 
@@ -139,6 +142,22 @@ def _configured_pg(env: Environment, specs: list[ServiceSpec], rows: list[Union[
         rows.append(unknown("PostgreSQL", f"version not determinable ({env.pg_reason}) — checks skipped"))
 
 
+_PACKAGE_VERSION = re.compile(r"\A(?:[0-9]+:)?([0-9]+)")
+NETWORK_11_MAJOR = 11
+
+
+def unifi_network_version(ctx: Context) -> tuple[Optional[int], str]:
+    if ctx.unifi_network_version is None:
+        result = ctx.runner.run(["dpkg-query", "-W", "-f=${Version}", "unifi"])
+        version = _PACKAGE_VERSION.match(result.stdout.strip()) if result.ok else None
+        if version:
+            ctx.unifi_network_version = (int(version.group(1)), "")
+        else:
+            reason = result.reason or f"dpkg-query returned no usable version (exit status {result.rc})"
+            ctx.unifi_network_version = (None, reason)
+    return ctx.unifi_network_version
+
+
 def build_supporting(ctx: Context) -> Section:
     env = ctx.environment()
     rows: list[Union[CheckResult, Fact]] = []
@@ -150,10 +169,11 @@ def build_supporting(ctx: Context) -> Section:
             rows.append(Fact(f"PostgreSQL ({inst.name})", "running, systemd unit not determinable"))
     if not env.pg_running:
         _configured_pg(env, specs, rows)
-    specs += [
-        ServiceSpec(env.mongo.unit, "MongoDB", True),
-        ServiceSpec("rabbitmq-server", "RabbitMQ", True),
-        ServiceSpec("nginx", "nginx", True),
-    ]
+    major, reason = unifi_network_version(ctx)
+    if major is None:
+        rows.append(unknown("MongoDB", f"UniFi Network version unknown ({reason}) — MongoDB requirement not checked"))
+    elif major < NETWORK_11_MAJOR:
+        specs.append(ServiceSpec(env.mongo.unit, "MongoDB", True))
+    specs += [ServiceSpec("rabbitmq-server", "RabbitMQ", True), ServiceSpec("nginx", "nginx", True)]
     rows += check_services(ctx, specs)
     return Section("Supporting Services", rows)

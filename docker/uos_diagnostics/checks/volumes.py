@@ -13,6 +13,7 @@ from typing import Optional
 
 from ..context import VOLUMES, Context
 from ..model import SPEC_DISK_MB, CheckResult, Section, Status, fail, na, ok, unknown, warn
+from .services import NETWORK_11_MAJOR, unifi_network_version
 
 _DIGITS = re.compile(r"\A[0-9]+\Z")
 _DB_PATHS = {"/var/lib/mongodb": "MongoDB", "/var/lib/postgresql": "PostgreSQL"}
@@ -112,7 +113,18 @@ def _volume_row(ctx: Context, path: str, label: str) -> CheckResult:
 
 
 def build(ctx: Context) -> Section:
-    rows = [_volume_row(ctx, path, label) for path, label in VOLUMES]
+    major, reason = unifi_network_version(ctx)
+    rows = []
+    for path, label in VOLUMES:
+        if path == "/var/lib/mongodb" and major is None:
+            ctx.volume_state[path] = "unknown"
+            rows.append(
+                unknown(label, f"UniFi Network version unknown ({reason}) — MongoDB volume requirement not checked")
+            )
+        elif path == "/var/lib/mongodb" and major >= NETWORK_11_MAJOR:
+            continue
+        else:
+            rows.append(_volume_row(ctx, path, label))
     rows.extend(_persistence(ctx))
     return Section("Bind-Mounts & Volume Paths", rows)
 
@@ -131,13 +143,18 @@ def _real_path(ctx: Context, directory: str) -> Optional[str]:
 def _persistence(ctx: Context) -> list:
     env = ctx.environment()
     targets = []
-    if env.mongo.data_dir:
+    major, reason = unifi_network_version(ctx)
+    rows = []
+    if env.mongo.data_dir and major is None:
+        rows.append(
+            unknown("MongoDB data dir", f"UniFi Network version unknown ({reason}) — MongoDB persistence not checked")
+        )
+    elif env.mongo.data_dir and major < NETWORK_11_MAJOR:
         targets.append(("MongoDB data dir", env.mongo.data_dir))
     if env.pg_running:
         targets.extend((f"PostgreSQL data dir ({inst.name})", inst.data_dir) for inst in env.pg_running)
     elif env.pg:
         targets.append(("PostgreSQL data dir", env.pg.data_dir))
-    rows = []
     for label, directory in targets:
         real = _real_path(ctx, directory)
         if real is None:

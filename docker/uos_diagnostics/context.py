@@ -51,6 +51,7 @@ class Context:
         self.volume_state: dict[str, str] = {}
         self.pg_databases: dict[str, set[str]] = {}  # cluster name -> databases, filled by the postgresql section
         self._env: Optional[Environment] = None
+        self.unifi_network_version: Optional[tuple[Optional[int], str]] = None
 
     def environment(self) -> Environment:
         if self._env is None:

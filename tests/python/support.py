@@ -46,6 +46,7 @@ TOOLS = [
     "uname",
     "uptime",
     "dpkg",
+    "dpkg-query",
     "date",
     "hostname",
     "cut",
@@ -249,6 +250,7 @@ class SimRoot:
             "DIAG_FX": self.fx,
             "DIAGNOSTICS_ROOT": self.fx,
             "DIAGNOSTICS_HEALTHCHECK": str(Path(self.fx, "hc", "healthcheck")),
+            "DIAG_UNIFI_VERSION": "10.1.89-1",
         }
         env.update(extra or {})
         return env

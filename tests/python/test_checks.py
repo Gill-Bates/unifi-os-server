@@ -12,7 +12,7 @@ from pathlib import Path
 import support
 from support import SimTestCase
 from uos_diagnostics import config as config_mod
-from uos_diagnostics.checks import services, startlimit
+from uos_diagnostics.checks import listeners, services, startlimit, volumes
 from uos_diagnostics.checks.journal import FULL_VIEW, JOURNAL_WINDOW_MIN
 from uos_diagnostics.model import Status
 from uos_diagnostics.probe import TIMEOUT, ProbeResult, Runner
@@ -108,6 +108,69 @@ class SystemTest(SimTestCase):
 
 
 class ServicesTest(SimTestCase):
+    def run_mongodb_checks_for_version(self, package_version):
+        env = self.sim.environ()
+        real = Runner(config_mod.load(env), env)
+        calls = []
+
+        def handler(argv):
+            if argv[0] == "dpkg-query":
+                calls.append(argv)
+                return ProbeResult("OK", rc=0, stdout=package_version + "\n")
+            return real.run(argv)
+
+        ctx = support.make_context(self.sim, support.FakeRunner(handler))
+        supporting = support.rows_of(services.build_supporting(ctx))
+        listener_rows = support.rows_of(listeners.build(ctx))
+        volume_rows = support.rows_of(volumes.build(ctx))
+        return calls, supporting, listener_rows, volume_rows
+
+    def test_mongodb_checks_follow_network_major_version(self):
+        calls, supporting, listener_rows, volume_rows = self.run_mongodb_checks_for_version("1:11.0.0-1")
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("MongoDB", supporting)
+        self.assertNotIn("MongoDB (internal)", listener_rows)
+        self.assertNotIn("MongoDB data", volume_rows)
+        self.assertNotIn("MongoDB data dir", volume_rows)
+
+        self.sim.set_unit("unifi-mongodb", "active", "enabled")
+        calls, supporting, listener_rows, volume_rows = self.run_mongodb_checks_for_version("10.1.89-34117-1")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(supporting["MongoDB"].status, Status.OK)
+        self.assertEqual(listener_rows["MongoDB (internal)"].status, Status.OK)
+        self.assertIn("MongoDB data", volume_rows)
+        self.assertIn("MongoDB data dir", volume_rows)
+
+    def test_unknown_network_version_reports_mongodb_as_unknown(self):
+        env = self.sim.environ()
+        real = Runner(config_mod.load(env), env)
+        calls = []
+
+        def handler(argv):
+            if argv[0] == "dpkg-query":
+                calls.append(argv)
+                return ProbeResult("EXIT", rc=1, reason="exit status 1")
+            return real.run(argv)
+
+        ctx = support.make_context(self.sim, support.FakeRunner(handler))
+        supporting = support.rows_of(services.build_supporting(ctx))
+        listener_rows = support.rows_of(listeners.build(ctx))
+        volume_rows = support.rows_of(volumes.build(ctx))
+        self.assertEqual(len(calls), 1)
+        for rows, label in (
+            (supporting, "MongoDB"),
+            (listener_rows, "MongoDB (internal)"),
+            (volume_rows, "MongoDB data"),
+            (volume_rows, "MongoDB data dir"),
+        ):
+            self.assertEqual(rows[label].status, Status.UNKNOWN)
+            self.assertIn("exit status 1", rows[label].note)
+
+    def test_new_unifi_services_are_optional_checks(self):
+        rows = support.rows_of(services.build_unifi(support.make_context(self.sim)))
+        self.assertEqual(rows["UniFi Innerspace"].status, Status.NA)
+        self.assertEqual(rows["UniFi Identity"].status, Status.NA)
+
     def test_restart_count_threshold(self):
         self.sim.set_unit("unifi", "active", "enabled", 7)
         result = self.sim.run()
