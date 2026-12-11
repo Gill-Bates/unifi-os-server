@@ -84,7 +84,7 @@ test('image builds depend on the reusable CI gate for the same commit', () => {
   const ci = read('.github/workflows/01-ci.yml');
   assert.match(ci, /^  workflow_call:/m);
   assert.match(jobBody('ci-gate'), /uses: \.\/\.github\/workflows\/01-ci\.yml/);
-  assert.match(jobBody('build'), /needs: \[ci-gate\]/);
+  assert.match(jobBody('build'), /needs: \[ci-gate, resolve-upstream\]/);
 });
 test('workflow binds the pushed digest to the gate-validated image ID', () => {
   const build = jobBody('build');
@@ -98,7 +98,7 @@ test('workflow binds the pushed digest to the gate-validated image ID', () => {
 });
 test('create-manifest publishes only config-checked digests and never a bare arch tag', () => {
   const manifest = jobBody('create-manifest');
-  assert.match(manifest, /needs: \[build-results\]/);
+  assert.match(manifest, /needs: \[resolve-upstream, build-results\]/);
   const publish = manifest.split('- name: Create and push manifest')[1];
   assert.ok(publish.indexOf('REGISTRY_ID" != "$VALIDATED_ID"') < publish.indexOf('docker manifest push'), 'binding check precedes any push');
   assert.match(publish, /docker manifest create "\$\{MANIFEST_TAG\}" "\$\{IMAGES\[@\]\}"/);
@@ -107,6 +107,16 @@ test('create-manifest publishes only config-checked digests and never a bare arc
   assert.ok(publish.indexOf('docker manifest push "${MANIFEST_TAG}"') < publish.indexOf('docker manifest push "${IMAGE_NAME}:latest"'),
     'latest follows the version manifest');
   assert.match(workflow, /if: always\(\) && needs\.build\.result == 'success'/);
+});
+test('the build uses only the resolved upstream version and installer URLs', () => {
+  assert.match(jobBody('resolve-upstream'), /node \.github\/scripts\/upstream-release\.js/);
+  assert.doesNotMatch(workflow, /force_retag|FORCE_RETAG|inputs\.url_(x64|arm64)/);
+  assert.match(jobBody('build'), /VERSION: \$\{\{ needs\.resolve-upstream\.outputs\.version \}\}/);
+});
+test('latest is promoted only for the newest stable upstream version', () => {
+  const publish = jobBody('create-manifest').split('- name: Create and push manifest')[1];
+  assert.match(publish, /"\$VERSION" != "\$UPSTREAM_LATEST_VERSION" \]\]/);
+  assert.ok(publish.indexOf('UPSTREAM_LATEST_VERSION" ]]') < publish.indexOf('fetch_current_latest_version'), 'upstream check precedes the Hub comparison');
 });
 test('a major upgrade withholds auto promotion; only promote_latest=true overrides', () => {
   const publish = jobBody('create-manifest').split('- name: Create and push manifest')[1];

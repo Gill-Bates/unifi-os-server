@@ -17,17 +17,7 @@ on:
           - 'true'
           - 'false'
       version:
-        description: 'Pinned UniFi OS version (optional)'
-        required: false
-        default: ''
-        type: string
-      url_x64:
-        description: 'Pinned amd64 installer URL (optional; must match version). Leave empty to auto-fetch the latest from Ubiquiti at build time.'
-        required: false
-        default: ''
-        type: string
-      url_arm64:
-        description: 'Pinned arm64 installer URL (optional; must match version). Leave empty to auto-fetch the latest from Ubiquiti at build time.'
+        description: 'UniFi OS Server version to build, for example 5.1.42. It must exist at Ubiquiti with x64 and arm64 installers; an already published image and release for it are replaced. Empty builds the newest stable version.'
         required: false
         default: ''
         type: string
@@ -40,7 +30,7 @@ on:
           - 'true'
           - 'false'
       promote_latest:
-        description: 'Update Docker latest tag and mark release latest. auto promotes within the major line behind latest and withholds a major upgrade; true promotes after you reviewed the build.'
+        description: 'Update Docker latest and mark the release latest, only when the built version is the newest stable version at Ubiquiti. auto holds back a major upgrade of latest; true also promotes it after you reviewed the build; false never promotes.'
         required: false
         default: 'auto'
         type: choice
@@ -48,14 +38,6 @@ on:
           - 'auto'
           - 'true'
           - 'false'
-      force_retag:
-        description: 'Administrative: move an existing release tag to this commit (never automatic)'
-        required: false
-        default: 'false'
-        type: choice
-        options:
-          - 'false'
-          - 'true'
       dev_image:
         description: 'Create Dev Image'
         required: false
@@ -85,9 +67,36 @@ jobs:
     permissions:
       contents: read
 
+  # Fails a dispatch for an unknown version before any build starts; it runs beside the CI gate.
+  resolve-upstream:
+    name: Resolve upstream release
+    timeout-minutes: 5
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.resolve.outputs.version }}
+      url_x64: ${{ steps.resolve.outputs.url_x64 }}
+      url_arm64: ${{ steps.resolve.outputs.url_arm64 }}
+      latest_version: ${{ steps.resolve.outputs.latest_version }}
+    steps:
+      - name: Checkout upstream resolver
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/scripts/upstream-release.js
+          sparse-checkout-cone-mode: false
+
+      - name: Resolve and probe the official installers
+        id: resolve
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        run: node .github/scripts/upstream-release.js
+
   build:
     name: Build ${{ matrix.arch }} image
-    needs: [ci-gate]
+    needs: [ci-gate, resolve-upstream]
     runs-on: ${{ matrix.runner }}
     # Backstop only. build.sh bounds itself well below this (extraction 30min +
     # validation: three 8min gate waits, diagnostics and stops ~35min), so its own timeouts fire first and still run the
@@ -155,12 +164,12 @@ jobs:
           # The gate result lands here; the later steps accept only the image ID it records.
           BUILD_ARTIFACTS_DIR: ${{ runner.temp }}/uos-build-${{ matrix.arch }}
           PLATFORMS: ${{ matrix.platform }}
-          VERSION: ${{ github.event.inputs.version }}
-          INPUT_VERSION: ${{ github.event.inputs.version }}
-          UNIFI_OS_URL_X64: ${{ matrix.arch == 'amd64' && github.event.inputs.url_x64 || '' }}
-          UNIFI_OS_URL_ARM64: ${{ matrix.arch == 'arm64' && github.event.inputs.url_arm64 || '' }}
+          VERSION: ${{ needs.resolve-upstream.outputs.version }}
+          INPUT_VERSION: ${{ needs.resolve-upstream.outputs.version }}
+          UNIFI_OS_URL_X64: ${{ matrix.arch == 'amd64' && needs.resolve-upstream.outputs.url_x64 || '' }}
+          UNIFI_OS_URL_ARM64: ${{ matrix.arch == 'arm64' && needs.resolve-upstream.outputs.url_arm64 || '' }}
         run: |
-          # INPUT_VERSION is set in env above (not inline expressions) to prevent
+          # The resolved version and URLs come via env (not inline expressions) to prevent
           # shell injection: GitHub expands expressions textually before shell runs.
           BUILD_DATE="$(git -C "$GITHUB_WORKSPACE" log -1 --format=%cI)"
           export BUILD_DATE
@@ -181,8 +190,8 @@ jobs:
             exit 1
           fi
 
-          if [[ -n "$INPUT_VERSION" && "$VERSION" != "$INPUT_VERSION" ]]; then
-            echo "Resolved image version ($VERSION) does not match requested version ($INPUT_VERSION)" >&2
+          if [[ "$VERSION" != "$INPUT_VERSION" ]]; then
+            echo "Built image version ($VERSION) does not match the resolved version ($INPUT_VERSION)" >&2
             exit 1
           fi
 
@@ -520,7 +529,7 @@ jobs:
   create-manifest:
     name: Create multi-arch manifest
     timeout-minutes: 30
-    needs: [build-results]
+    needs: [resolve-upstream, build-results]
     if: always() && needs.build-results.result == 'success' && github.event.inputs.push != 'false'
     # Shared with create-release and prune-registry: Docker Hub tags must not be written by two runs at once.
     concurrency:
@@ -555,7 +564,7 @@ jobs:
         env:
           INPUT_PROMOTE_LATEST: ${{ github.event.inputs.promote_latest }}
           INPUT_DEV_IMAGE: ${{ github.event.inputs.dev_image }}
-          FORCE_RETAG: ${{ github.event.inputs.force_retag }}
+          UPSTREAM_LATEST_VERSION: ${{ needs.resolve-upstream.outputs.latest_version }}
           AMD_DIGEST: ${{ needs.build-results.outputs.image_digest_amd64 }}
           ARM_DIGEST: ${{ needs.build-results.outputs.image_digest_arm64 }}
           AMD_IMAGE_ID: ${{ needs.build-results.outputs.image_id_amd64 }}
@@ -585,6 +594,11 @@ jobs:
             echo "Failed to obtain Docker registry pull token" >&2
             exit 1
           }
+
+          if [[ ! "$UPSTREAM_LATEST_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Missing or invalid upstream latest version: '${UPSTREAM_LATEST_VERSION}'" >&2
+            exit 1
+          fi
 
           # build-results already rejected a missing or diverging version across architectures.
           if [[ -z "$VERSION" ]]; then
@@ -643,6 +657,13 @@ jobs:
             MANIFEST_TAG="${IMAGE_NAME}:${VERSION}"
           fi
 
+          # latest only ever points at the newest stable version at Ubiquiti; promote_latest cannot override that.
+          if [[ "$PROMOTE_LATEST" == "true" && "$VERSION" != "$UPSTREAM_LATEST_VERSION" ]]; then
+            echo "latest stays: ${VERSION} is not the newest stable version at Ubiquiti (${UPSTREAM_LATEST_VERSION})"
+            echo "latest is not promoted: ${VERSION} is not the newest stable version at Ubiquiti (${UPSTREAM_LATEST_VERSION})" >> "$GITHUB_STEP_SUMMARY"
+            PROMOTE_LATEST=false
+          fi
+
           if [[ "$PROMOTE_LATEST" == "true" ]]; then
             if CURRENT_LATEST_VERSION="$(fetch_current_latest_version "$REPO_PATH" "$REGISTRY_TOKEN")"; then
               echo "Current latest version: ${CURRENT_LATEST_VERSION}"
@@ -673,8 +694,8 @@ jobs:
           echo "Manifest tag: ${MANIFEST_TAG}"
           echo "Promote latest: ${PROMOTE_LATEST}"
 
-          # A published version tag is immutable unless force_retag is set; the same
-          # platform digests make a retry an idempotent success. :dev moves by design.
+          # An existing version tag is replaced by the push; the same platform
+          # digests make a retry an idempotent success. :dev moves by design.
           PUSH_PRIMARY=true
           if [[ "$DEV_IMAGE" != "true" ]]; then
             INSPECT_ERR="$(mktemp)"
@@ -688,12 +709,8 @@ jobs:
               if [[ "$EXISTING_DIGESTS" == "$EXPECTED_DIGESTS" ]]; then
                 echo "${MANIFEST_TAG} already exists with the same platform digests; nothing to push."
                 PUSH_PRIMARY=false
-              elif [[ "${FORCE_RETAG:-false}" == "true" ]]; then
-                echo "::warning::force_retag: replacing ${MANIFEST_TAG} (existing platform digests: ${EXISTING_DIGESTS//$'\n'/ })"
               else
-                echo "${MANIFEST_TAG} already exists with different platform digests (${EXISTING_DIGESTS//$'\n'/ }); this run built ${AMD_DIGEST} and ${ARM_DIGEST}." >&2
-                echo "Review the published image, then dispatch with force_retag=true to replace it." >&2
-                exit 1
+                echo "::notice title=tag replaced::${MANIFEST_TAG} is replaced (previous platform digests: ${EXISTING_DIGESTS//$'\n'/ })"
               fi
             elif grep -qiE 'not found|manifest unknown|404' "${INSPECT_ERR}"; then
               echo "${MANIFEST_TAG} does not exist yet."
@@ -775,7 +792,6 @@ jobs:
           IMAGE_ID_ARM64: ${{ needs.build-results.outputs.image_id_arm64 }}
           IMAGE_DIGEST_AMD64: ${{ needs.build-results.outputs.image_digest_amd64 }}
           IMAGE_DIGEST_ARM64: ${{ needs.build-results.outputs.image_digest_arm64 }}
-          FORCE_RETAG: ${{ github.event.inputs.force_retag }}
         with:
           # Prefer a dedicated PAT/fine-grained token when available. Creating
           # release tags for commits that modify workflow files can
@@ -950,7 +966,7 @@ jobs:
 
             const body = renderReleaseNotes({ version, imageName, runUrl, promoteLatest, trivy: selection.trivy, notes });
 
-            // Release tags are never moved automatically; FORCE_RETAG is the explicit admin path.
+            // A replaced release must point at the commit that built the new image, so an old tag moves.
             async function resolveTagCommit(ref) {
               let object = ref.object;
               while (object.type === 'tag') {
@@ -964,8 +980,7 @@ jobs:
               return object.sha;
             }
 
-            // Returns true when the tag already exists at the expected commit.
-            async function checkExistingTag() {
+            async function moveExistingTag() {
               let ref;
               try {
                 ({ data: ref } = await github.rest.git.getRef({
@@ -975,7 +990,7 @@ jobs:
                 }));
               } catch (e) {
                 if (e.status === 404) {
-                  return false;
+                  return;
                 }
                 throw e;
               }
@@ -983,18 +998,10 @@ jobs:
               const tagCommit = await resolveTagCommit(ref);
               if (tagCommit === sha) {
                 console.log(`Tag ${tagName} already at ${sha}`);
-                return true;
+                return;
               }
 
-              if (process.env.FORCE_RETAG !== 'true') {
-                throw new Error(
-                  `Tag ${tagName} points at ${tagCommit}, not at ${sha}. ` +
-                  'Release tags are never moved automatically. Re-run from the tagged commit, ' +
-                  'or dispatch with force_retag=true after reviewing the published image digest.'
-                );
-              }
-
-              console.warn(`force_retag: moving ${tagName} from ${tagCommit} to ${sha}`);
+              console.warn(`Replacing release: moving ${tagName} from ${tagCommit} to ${sha}`);
               await github.rest.git.updateRef({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
@@ -1002,7 +1009,6 @@ jobs:
                 sha,
                 force: true
               });
-              return true;
             }
 
             // Read-only conflict detection first: a conflict must abort before the tag or release is touched.
@@ -1012,10 +1018,11 @@ jobs:
               publication = await planPublication({
                 client,
                 tagName,
-                assets: reportAssets
+                assets: reportAssets,
+                replaceExisting: true
               });
               if (publication.plan.action !== 'published-complete') {
-                await checkExistingTag();
+                await moveExistingTag();
               }
               await executePublication({
                 client,

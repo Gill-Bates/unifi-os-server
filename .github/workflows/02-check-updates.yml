@@ -250,15 +250,11 @@ jobs:
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           LATEST_VERSION: ${{ needs.check-version.outputs.latest_version }}
-          URL_X64: ${{ needs.check-version.outputs.url_x64 }}
-          URL_ARM64: ${{ needs.check-version.outputs.url_arm64 }}
         with:
           script: |
             const refName = context.payload?.repository?.default_branch || context.ref.replace('refs/heads/', '');
 
-            // Pin the installer URLs resolved at check-time alongside the version so the
-            // build can't silently re-fetch a newer Ubiquiti release than what was checked
-            // (03-docker-build.yml only auto-fetches from the API when no URLs are provided).
+            // 03-docker-build.yml resolves and probes the installer URLs of the pinned version itself.
             await github.rest.actions.createWorkflowDispatch({
               owner: context.repo.owner,
               repo: context.repo.repo,
@@ -267,8 +263,6 @@ jobs:
               inputs: {
                 push: 'true',
                 version: process.env.LATEST_VERSION,
-                url_x64: process.env.URL_X64,
-                url_arm64: process.env.URL_ARM64,
                 // auto: 03-docker-build.yml withholds latest for a major upgrade until promote_latest=true is dispatched.
                 promote_latest: 'auto',
                 enforce_trivy_gate: 'false'  // Keep current non-blocking default for upstream CVEs

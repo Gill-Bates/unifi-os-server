@@ -123,9 +123,13 @@ _uos_lg_print_refusal() {
     fi
 }
 
-# uos_legacy_guard <root>: returns 69 when legacy data is found or cannot be inspected.
+# uos_legacy_guard <root>: returns 69 when legacy data is found or cannot be inspected; skipped for 5.x images.
 uos_legacy_guard() {
     local findings
+    # A 5.x image keeps its databases in the legacy layout itself; only 6.x images need protection from it.
+    if [[ "${UOS_SERVER_VERSION:-}" =~ ^([0-9]+)\. ]] && (( 10#${BASH_REMATCH[1]} < 6 )); then
+        return 0
+    fi
     findings="$(uos_legacy_findings "$1")" || return "$UOS_LG_EX_REFUSED"
     if [ -n "$findings" ]; then
         _uos_lg_print_refusal "$findings"

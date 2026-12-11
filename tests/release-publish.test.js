@@ -102,6 +102,22 @@ test('published complete: success without a single mutation', async () => {
   assert.deepEqual(kinds(client), []);
 });
 
+test('replace: a published release with other assets is replaced via a verified draft', async () => {
+  const old = { id: 7, draft: false, tag_name: 'v5.1.42', assets: [stored(70, { name: 'trivy-amd64.json', data: Buffer.from('old') })] };
+  const client = fakeClient({ releases: [old] });
+  const result = await publishRelease({ client, tagName: 'v5.1.42', params, assets, replaceExisting: true });
+  assert.equal(result.outcome, 'published');
+  const order = kinds(client);
+  assert.ok(order.indexOf('createDraft') < order.indexOf('deleteRelease') && order.indexOf('deleteRelease') < order.indexOf('publish'));
+});
+
+test('replace: an identical published release is left alone', async () => {
+  const client = fakeClient({ releases: [{ id: 7, draft: false, tag_name: 'v5.1.42', assets: [stored(70, assets[0]), stored(71, assets[1])] }] });
+  const result = await publishRelease({ client, tagName: 'v5.1.42', params, assets, replaceExisting: true });
+  assert.equal(result.outcome, 'published-complete');
+  assert.deepEqual(kinds(client).filter((k) => k !== 'download'), []);
+});
+
 test('published mismatch: controlled failure, nothing overwritten or deleted', async () => {
   const wrong = { ...stored(70, assets[0]), digest: digestOf(Buffer.from('other')) };
   const client = fakeClient({ releases: [{ id: 7, draft: false, tag_name: 'v5.1.42', assets: [wrong] }] });

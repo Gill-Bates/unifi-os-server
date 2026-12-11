@@ -53,6 +53,14 @@ async function planPublication({ client, tagName, assets, requiredNames = [], re
   if (staged && !staged.draft) {
     throw new ReleaseConflictError(`Replacement release ${stagedTagName} is already published; clean up manually.`);
   }
+  if (replaceExisting && !staged && original && !original.draft) {
+    // An identical published release is the target state already; replacing it again would only churn.
+    const resolvedOriginal = await resolveAssets(client, original.assets || [], expected);
+    const originalPlan = planRelease({ release: { draft: false, assets: resolvedOriginal }, expected, required: requiredNames });
+    if (originalPlan.action === 'published-complete') {
+      return { existing: original, replaced: null, draftTagName: tagName, plan: originalPlan, expected };
+    }
+  }
   const replacing = replaceExisting && (staged || (original && !original.draft));
   const existing = replacing ? staged : original;
   const replaced = replacing ? original : null;
