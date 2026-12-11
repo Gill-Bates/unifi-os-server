@@ -61,7 +61,7 @@ Out of scope unless explicitly requested:
 - unsupported CPU architectures
 - unofficial installers
 - browser automation for version discovery
-- legacy compatibility workarounds
+- compatibility workarounds for older majors on `main`; they live on `legacy/v<major>`
 
 ---
 
@@ -211,15 +211,15 @@ The published version comes from GitHub Releases (not a draft, not a pre-release
 
 ## Version Pinning Across Workflows
 
-Version discovery and image build run as separate workflows. The discovered version **and both installer URLs** must be handed to the build as explicit `workflow_dispatch` inputs.
+Version discovery and image build run as separate workflows. `02-check-updates.yml` dispatches `03-docker-build.yml` with the inputs `push`, `version` and `enforce_trivy_gate`; installer URLs are not inputs. The `resolve-upstream` job of `03-docker-build.yml` resolves the requested (or newest) version once and probes both installer URLs, and every later job reads that result.
 
-The build must not re-resolve “latest” on its own when a version was requested. A release published upstream between check and build would otherwise be built while the workflow still expects the checked version — the build's own version guard then fails, or an unselected version gets published.
+An empty `version` means the newest stable version. A requested version must never be re-resolved to "latest" by the build: a release published upstream between check and build would otherwise be built while the workflow still expects the checked version.
 
 Every input a dispatching workflow passes must be declared in the receiving workflow's `workflow_dispatch.inputs`. Undeclared inputs are rejected with HTTP 422 and the dispatch never runs.
 
 ## Major-Version Branches
 
-`main` serves exactly one UniFi OS Server major, declared in `.github/served-major`; it carries no handling of older majors. An older major is built from the branch `legacy/v<major>` (for example 5.x from `legacy/v5`).
+`main` serves exactly one UniFi OS Server major (currently 6), declared in `.github/served-major`; it carries no 5.x handling. The legacy-data guard stays only to refuse 5.x volumes at 6.x start. An older major is built from the branch `legacy/v<major>` (for example 5.x from `legacy/v5`).
 
 Workflow logic exists only on `main`. `resolve-upstream` derives the major of the requested version and outputs `source_ref` and `source_sha`: this commit for the served major, else the tip of `legacy/v<major>`, and it fails when that branch is missing on origin. The build checks the image sources out at `source_sha` into `source/`; scripts under `.github/scripts` always come from `main`. The release and its tag point at `source_sha`.
 
@@ -329,7 +329,6 @@ Multi-arch tags should follow this pattern:
 ```text
 <version>
 latest
-dev        development builds only — never promoted to latest
 ```
 
 ---
@@ -455,6 +454,8 @@ Its exit codes are part of the contract:
 1  warnings and/or failures found
 2  a required binary is missing
 64 unknown command-line argument (no checks run; `--help`/`-h` print usage and exit 0)
+70 internal error in the tool itself, not a finding
+130 interrupted
 ```
 
 Required services (unifi-core, unifi, PostgreSQL, MongoDB, RabbitMQ, nginx) share one rule: active is OK, activating is a warning, inactive (enabled or disabled) and failed are failures, and a state that cannot be determined (timeout, tool error) is a NOT CHECKABLE warning. Optional services keep their lighter classification. Colour follows `NO_COLOR` (highest priority), then `FORCE_COLOR=1`, then a terminal without `TERM=dumb`.
@@ -566,7 +567,7 @@ Never update `latest` before the versioned tag has been successfully pushed.
 
 Do not publish degraded images unless there is an explicit, documented emergency override.
 
-Git tags are never moved automatically. The Release step creates the tag atomically with the release (`tag_name` `v<version>`, `target_commitish`); an existing tag on another commit fails the run, and `force_retag=true` is the explicit correction path.
+A rebuild replaces the existing GitHub Release and image of a version. The release is built as a draft and verified first; the `beforePublish` hook then moves the tag `v<version>` to `source_sha` (the commit that built the image) and the draft is published.
 
 `create-manifest`, `create-release` and the cleanup job share the repository-wide concurrency group `docker-hub-publish` with `cancel-in-progress: false`. GitHub keeps only one waiting job per group and cancels older waiting ones, so a run queued behind two newer runs can be cancelled and must be re-dispatched; the build jobs run outside the group.
 
@@ -576,7 +577,7 @@ Publication must be safe to retry after a partial failure (e.g. the versioned ma
 
 # Registry Lifecycle Rules
 
-After the release is created, the separate `prune-registry` job deletes architecture-specific tags and prunes untagged image objects through the registry API. It depends on `create-release`, carries its own `timeout-minutes` and the `docker-hub-publish` group, and nothing depends on it, so it can never block a release; a failed prune leaves the work for the next run.
+After the release is created, the separate `prune-registry` job deletes architecture-specific tags, deletes the image a rebuild replaced unless another tag still uses it (`prune-replaced-image.js`), and prunes untagged image objects through the registry API. It depends on `create-release`, carries its own `timeout-minutes` and the `docker-hub-publish` group, and nothing depends on it, so it can never block a release; a failed prune leaves the work for the next run.
 
 Cleanup must:
 
