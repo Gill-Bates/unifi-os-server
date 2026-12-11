@@ -1229,6 +1229,14 @@ wait_for_gate() {
             fatal "Validation failed: release gate closed after ${timeout_s}s (${phase}): ${decision#CLOSED }"
         fi
 
+        if (( SECONDS >= next_progress )); then
+            log "  … release gate still closed (${phase}, $(( SECONDS - started ))s of ${timeout_s}s); blocking:"
+            while IFS= read -r detail; do
+                log "      ${detail}"
+            done < <(gate_blocking_lines "$checks" "$hc_summary" "${results[@]}")
+            next_progress=$(( SECONDS + 30 ))
+        fi
+
         sleep "$interval"
         interval=$(( interval * 2 ))
         (( interval > 30 )) && interval=30

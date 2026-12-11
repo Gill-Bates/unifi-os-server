@@ -484,7 +484,27 @@ chk "progress: the summary line carries the healthcheck reason" grep -qxF 'healt
 chk "progress: a check without a result line says so" grep -qxF 'web-ui FAIL no result' <<<"$PROG_OUT"
 chk "progress: OK checks are not listed" bash -c "! grep -q '^systemd ' <<<\"\$1\"" _ "$PROG_OUT"
 chk "progress: output is the only effect, the decision is unchanged" bash -c "source '$REPO/docker/lib/release-gate.sh'; gate_blocking_lines '' x network-ready=UNKNOWN >/dev/null; [ \"\$(gate_decide network-ready=UNKNOWN)\" = 'CLOSED healthcheck-result=MISSING' ]"
-chk "progress: wait_for_gate logs every 30s without touching timeout or decision" bash -c "sed -n '/^wait_for_gate() {/,/^}/p' '$REPO/docker/build.sh' | grep -q 'next_progress=\$(( SECONDS + 30 ))'"
+WG_OUT="$WORK/wait-gate.out"
+WG_SCRIPT="$WORK/wait-gate.sh"
+{
+    printf 'source %q\n' "$REPO/docker/lib/release-gate.sh"
+    cat <<'STUBS'
+log() { printf '%s\n' "$*"; }; warn() { log "$@"; }; error() { log "$@"; }
+fatal() { log "FATAL $*"; exit 1; }
+get_container_state() { echo running; }; print_container_state() { :; }; preserve_failure() { :; }
+docker() { case "$1" in exec) printf 'CHECK systemd OK ready\nCHECK network-ready UNKNOWN no owner of TCP 8080\n'; return 1;; *) echo 10.0.0.2;; esac; }
+timeout() { shift; "$@"; }
+gate_host_probes() { printf 'CHECK web-ui FAIL https answered 502\n'; }
+sleep() { SECONDS=$(( SECONDS + 10 )); }
+STUBS
+    extract_function "$BUILD_SH" wait_for_gate
+    printf 'wait_for_gate c amd64 initial 100\n'
+} >"$WG_SCRIPT"
+"$BASH_BIN" "$WG_SCRIPT" >"$WG_OUT" 2>&1
+chk "progress: wait_for_gate logs blocking checks while waiting" grep -q 'release gate still closed (initial, .*s of 100s)' "$WG_OUT"
+chk "progress: the log names the blocking checks" grep -q 'network-ready UNKNOWN no owner of TCP 8080' "$WG_OUT"
+chk "progress: repeats at the interval, not on every poll" bash -c "n=\$(grep -c 'release gate still closed' '$WG_OUT'); [ \"\$n\" -ge 2 ] && [ \"\$n\" -le 4 ]"
+chk "progress: the timeout still fails the gate" grep -q 'FATAL Validation failed: release gate closed after 100s' "$WG_OUT"
 chk "evidence: the PostgreSQL layout capture is read-only and bounded" bash -c "fn=\$(sed -n '/^capture_pg_layout() {/,/^}/p' '$REPO/docker/build.sh'); grep -q 'timeout 40' <<<\"\$fn\" && grep -q 'pg_lsclusters' <<<\"\$fn\" && ! grep -qE 'psql|pg_ctl|pg_createcluster|pg_dropcluster|rm |mv ' <<<\"\$fn\""
 chk "evidence: preserve_failure saves the PostgreSQL layout" bash -c "sed -n '/^preserve_failure() {/,/^}/p' '$REPO/docker/build.sh' | grep -q 'capture_pg_layout'"
 # --- unclean shutdown classification ------------------------------------------------------
