@@ -304,7 +304,12 @@ chk "python3 3.8 is refused" bash -c "source '$REPO/docker/lib/release-gate.sh';
 chk "an empty python3 version is refused" bash -c "source '$REPO/docker/lib/release-gate.sh'; ! gate_python_version_ok ''"
 chk "a garbled python3 version is refused" bash -c "source '$REPO/docker/lib/release-gate.sh'; ! gate_python_version_ok 'Python 3.11'"
 chk "diagnostics: no summary is an error" test "$(cls 0 'no summary here')" = "error no-summary"
-chk "diagnostics: unparsable count is an error" test "$(cls 0 'Failures : many')" = "error unparsable"
+chk "diagnostics: unparsable count is an error" test "$(cls 0 "$(printf 'Failures : many\nWarnings : 0\n')")" = "error unparsable"
+chk "diagnostics: a lone Failures line without Warnings is no summary" test "$(cls 0 'Failures : 0')" = "error no-summary"
+chk "diagnostics: a journal line mentioning Failures is not the summary" \
+    test "$(cls 1 "$(printf '   | Failures: 0 reported by foo\nStarting\nFailures: 0\nretry\n%s' "$SUMMARY_FINDINGS")")" = "ok 3 1"
+chk "diagnostics: two summary blocks are ambiguous" test "$(cls 1 "$SUMMARY_OK"$'\n'"$SUMMARY_FINDINGS")" = "error ambiguous-summary"
+chk "diagnostics: a coloured summary is parsed" test "$(cls 1 "$(printf '  \033[90mFailures  :\033[0m \033[31m3\033[0m\n  \033[90mWarnings  :\033[0m \033[33m1\033[0m\n')")" = "ok 3 1"
 
 # --- host probes ----------------------------------------------------------------
 HP="$WORK/hostpath"; mkdir -p "$HP"
@@ -362,6 +367,8 @@ chk "persistence: fewer than two markers is a mismatch" test -n "$(pm "${EV/mark
 chk "persistence: no active data directory is a mismatch" test -n "$(pm "${EV%%datadir=*}" "${EV%%datadir=*}")"
 chk "persistence: data directory not active after recreate is a mismatch" test -n "$(pm "$EV" "${EV/datadir=mongodb \/data\/unifi\/data\/db/}")"
 chk "persistence: data directory outside every mount is a mismatch" test -n "$(pm "${EV/\/var\/lib\/postgresql\/14\/apps/\/opt\/pg}" "${EV/\/var\/lib\/postgresql\/14\/apps/\/opt\/pg}")"
+chk "persistence: a data directory that is active only after the recreate on no mount is a mismatch" test -n "$(pm "$EV" "${EV}datadir=postgresql /opt/new"$'\n')"
+chk "persistence: a data directory that is active only after the recreate on a mount passes" test -z "$(pm "$EV" "${EV}datadir=postgresql /var/lib/postgresql/16/new"$'\n')"
 # An ambiguous-cluster skip line and a found preseed marker prove nothing: the verdict ignores both.
 chk "persistence: preseed marker or log wording alone cannot pass" test -n "$(pm $'uuid=u1\nsystem_ip=x\npreseed=/var/lib/postgresql/14/main/.uos_postgres_preseeded_v2\n' $'uuid=u1\nsystem_ip=x\npreseed=/var/lib/postgresql/14/main/.uos_postgres_preseeded_v2\n')"
 chk "persistence: the verdict reads no entrypoint log or preseed marker" bash -c "! sed -n '/^gate_persistence_mismatch() {/,/^}/p' '$REPO/docker/lib/release-gate.sh' | grep -qE 'preseed|Already initialized|existing|unifi/data/db'"

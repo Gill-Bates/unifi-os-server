@@ -169,26 +169,36 @@ gate_python_version_ok() {
 }
 
 # gate_classify_diagnostics <rc> <output>: "ok <failures> <warnings>" when diagnostics ran
-# to completion (its findings never block), "error <reason>" for a technical error.
+# to completion, "error <reason>" for a technical error. The caller blocks on failures > 0.
+# Only the summary block counts: a line "Failures: N" directly followed by "Warnings: N", exactly
+# one such pair; lines that merely mention the words are ignored, several pairs are ambiguous.
 gate_classify_diagnostics() {
-    local rc="$1" output="$2" failures warnings
+    local rc="$1" output="$2" clean block failures warnings
     if (( rc == 2 )); then
         printf 'error missing-tools\n'; return 0
     fi
     if (( rc != 0 && rc != 1 )); then
         printf 'error exit-%s\n' "$rc"; return 0
     fi
-    if ! grep -qE 'Failures[[:space:]]*:' <<<"$output"; then
+    clean="$(sed -E $'s/\x1b\\[[0-9;]*[A-Za-z]//g' <<<"$output")"
+    block="$(awk '
+        /^[[:space:]]*Failures[[:space:]]*:/ { f = $0; pending = 1; next }
+        pending && /^[[:space:]]*Warnings[[:space:]]*:/ { print f "\n" $0; pending = 0; next }
+        { pending = 0 }
+    ' <<<"$clean")"
+    if [[ -z "$block" ]]; then
         printf 'error no-summary\n'; return 0
     fi
-    failures=$(sed -nE 's/.*Failures[[:space:]]*:[[:space:]]*([0-9]+).*/\1/p' <<<"$output" | head -1 || true)
-    warnings=$(sed -nE 's/.*Warnings[[:space:]]*:[[:space:]]*([0-9]+).*/\1/p' <<<"$output" | head -1 || true)
-    if [[ ! "$failures" =~ ^[0-9]+$ ]]; then
+    if (( $(grep -cE '^[[:space:]]*Failures[[:space:]]*:' <<<"$block" || true) != 1 )); then
+        printf 'error ambiguous-summary\n'; return 0
+    fi
+    failures="$(sed -nE 's/^[[:space:]]*Failures[[:space:]]*:[[:space:]]*([0-9]+)[[:space:]]*$/\1/p' <<<"$block")"
+    warnings="$(sed -nE 's/^[[:space:]]*Warnings[[:space:]]*:[[:space:]]*([0-9]+)[[:space:]]*$/\1/p' <<<"$block")"
+    if [[ ! "$failures" =~ ^[0-9]+$ || ! "$warnings" =~ ^[0-9]+$ ]]; then
         printf 'error unparsable\n'; return 0
     fi
-    printf 'ok %s %s\n' "$failures" "${warnings:-?}"
+    printf 'ok %s %s\n' "$failures" "$warnings"
 }
-
 # gate_detect_data_dirs: "<engine> <path>" lines for database data directories that are active
 # right now, plus "server <engine> <pid> <path|unknown>" for every running database server found
 # in /proc: a postgres main process (argv0 "postgres", children retitle theirs) and every mongod.
@@ -313,6 +323,14 @@ gate_persistence_mismatch() {
             || { printf 'active data directory %s is not on a persistent mount' "$path"; return 0; }
         grep -qxF "datadir=${line}" <<<"$after" \
             || { printf 'active data directory %s is not active after the recreate' "$path"; return 0; }
+    done
+    # A directory that only became active after the recreate is validated the same way.
+    mapfile -t dirs < <(sed -n 's/^datadir=//p' <<<"$after")
+    if (( ${#dirs[@]} == 0 )); then printf 'no active database data directory detected after the recreate'; return 0; fi
+    for line in "${dirs[@]}"; do
+        path="${line#* }"
+        [[ -n "$(gate_mount_root "$path" "$@")" ]] \
+            || { printf 'data directory %s active after the recreate is not on a persistent mount' "$path"; return 0; }
     done
     return 0
 }

@@ -449,10 +449,10 @@ Build validation must run the tool against the freshly built image and fail on e
 
 Exit 1 alone is not a verdict: the tool returns it both for “warnings only” and for hard failures. Validation must read the counts out of the summary and treat the two differently:
 
-- **warnings are tolerated.** Validation runs with temporary Compose-style bind mounts and a test `UOS_SYSTEM_IP`; a warning alone is not proof that the image cannot run.
+- **warnings are tolerated.** Validation runs with temporary Compose-style bind mounts and a test `UOS_SYSTEM_IP`; a warning alone is not proof that the image cannot run. The mounts exist so the recreate test can prove persistence; the gate reads the summary block only (one `Failures` line directly followed by `Warnings`) and treats a missing or ambiguous summary as a technical error.
 - **failures are not.** Every failing check means the image itself is broken — a missing or failed unit, an uninitialised database, a port not listening, an unresolvable console model.
 
-That validation must otherwise stay version-agnostic. Do not pin warning counts, the PostgreSQL major version, database names, or specific paths — those vary legitimately between releases and inside a bare validation container. Requiring zero *failures* asserts health; pinning any other number converts the check into per-release maintenance work, which is exactly what it exists to prevent.
+That validation must otherwise stay version-agnostic. Do not pin warning counts, the PostgreSQL major version, database names, or specific paths — those vary legitimately between releases and inside a validation container. Requiring zero *failures* asserts health; pinning any other number converts the check into per-release maintenance work, which is exactly what it exists to prevent.
 
 ---
 
