@@ -353,6 +353,14 @@ class MultiClusterTest(SimTestCase):
         self.assertEqual(rows["unifi-directory"].status, Status.FAIL)
         self.assertNotIn("Component databases", rows)
 
+    def test_missing_database_of_a_disabled_inactive_unit_is_not_a_failure(self):
+        for rel in ("proc/597", "run/postgresql/.s.PGSQL.5432.lock", "var/run/postgresql/.s.PGSQL.5432.lock"):
+            self.sim.remove(rel)
+        self.sim.set_unit("unifi-directory", "inactive", "disabled")
+        self.assertEqual(rows_of(self.section())["unifi-directory"].status, Status.NA)
+        self.sim.set_unit("unifi-directory", "inactive", "enabled")
+        self.assertEqual(rows_of(self.section())["unifi-directory"].status, Status.FAIL)
+
     def test_unproven_mapping_of_several_clusters_is_unknown_and_nothing_else(self):
         result = self.sim.run()
         self.assertEqual(result.counts(), (0, 0))

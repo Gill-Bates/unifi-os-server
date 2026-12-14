@@ -16,7 +16,7 @@ from .textutil import is_abs_path
 
 PG_LOCK_GLOBS = ("/run/postgresql/.s.PGSQL.*.lock", "/var/run/postgresql/.s.PGSQL.*.lock")
 MONGO_LOCK_ROOTS = ("/data", "/srv", "/persistent", "/var/lib")
-MONGO_SCAN_ENTRIES = 5000  # glob matches per pattern before the mongod.lock search gives up
+MONGO_SCAN_ENTRIES = 20000  # directory entries per root visited before the mongod.lock search gives up
 MONGO_SCAN_SECONDS = 3.0  # wall-clock cap of the whole mongod.lock search
 MONGO_LOCK_DEPTH = 5  # directories below a root that are searched for mongod.lock
 LOCK_PID, LOCK_DATA_DIR, LOCK_PORT, LOCK_SOCKET = 0, 1, 3, 4  # line indexes of a socket lock file
@@ -113,12 +113,10 @@ def _mongod_lock_dirs(rootfs: RootFS) -> tuple[dict[int, str], bool]:
     deadline = time.monotonic() + MONGO_SCAN_SECONDS
     try:
         for root in MONGO_LOCK_ROOTS:
-            for depth in range(MONGO_LOCK_DEPTH):
-                pattern = root + "/*" * depth + "/mongod.lock"
-                for path in rootfs.glob(pattern, MONGO_SCAN_ENTRIES, deadline):
-                    text = (rootfs.read_text(path, 64) or "").strip()
-                    if text.isdigit():
-                        dirs[int(text)] = path.rsplit("/", 1)[0]
+            for path in rootfs.find_named(root, "mongod.lock", MONGO_LOCK_DEPTH - 1, MONGO_SCAN_ENTRIES, deadline):
+                text = (rootfs.read_text(path, 64) or "").strip()
+                if text.isdigit():
+                    dirs[int(text)] = path.rsplit("/", 1)[0]
     except ScanLimitError:
         return dirs, False
     return dirs, True

@@ -108,6 +108,16 @@ def _query_databases(
     return {line[2:] for line in lines if line.startswith("N:")}, None
 
 
+def _disabled_owner_row(ctx: Context, name: str, owner: str) -> Optional[CheckResult]:
+    """N/A or UNKNOWN for a missing database whose installed owner unit is inactive and not enabled."""
+    enabled, reason = ctx.systemd.is_enabled(owner)
+    if enabled in ("disabled", "masked"):
+        return na(name, f"absent; {owner} is installed but {enabled}")
+    if enabled is None:
+        return unknown(name, f"absent; whether {owner} is enabled is unknown ({reason})")
+    return None
+
+
 def _database_row(ctx: Context, name: str, owner: str, present: set[str]) -> CheckResult:
     if name in present:
         return ok(name, "present")
@@ -118,12 +128,9 @@ def _database_row(ctx: Context, name: str, owner: str, present: set[str]) -> Che
         return na(name, f"absent; {owner} is not installed")
     if probe.status == "unknown":
         return unknown(name, f"absent; whether {owner} needs it is unknown ({probe.reason})")
-    if probe.state == "inactive":
-        enabled, reason = ctx.systemd.is_enabled(owner)
-        if enabled in ("disabled", "masked"):
-            return na(name, f"absent; {owner} is installed but {enabled}")
-        if enabled is None:
-            return unknown(name, f"absent; whether {owner} is enabled is unknown ({reason})")
+    optional = _disabled_owner_row(ctx, name, owner) if probe.state == "inactive" else None
+    if optional is not None:
+        return optional
     return fail(name, "MISSING")
 
 

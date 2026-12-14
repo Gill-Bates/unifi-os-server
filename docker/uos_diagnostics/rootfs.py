@@ -65,18 +65,35 @@ class RootFS:
         except OSError:
             return False
 
-    def glob(self, pattern: str, limit: Optional[int] = None, deadline: Optional[float] = None) -> list[str]:
-        """Container paths matching the pattern, sorted; an unreadable directory yields no match.
-
-        With limit or deadline (time.monotonic()) set, ScanLimitError is raised instead of a partial result.
-        """
+    def glob(self, pattern: str) -> list[str]:
+        """Container paths matching the pattern, sorted; an unreadable directory yields no match."""
         base = Path(self.prefix or "/")
-        found: list[Path] = []
         try:
-            for item in base.glob(self.path(pattern)[len(self.prefix) :].lstrip("/")):
-                if (limit is not None and len(found) >= limit) or (deadline is not None and time.monotonic() > deadline):
-                    raise ScanLimitError(pattern)
-                found.append(item)
+            found = list(base.glob(self.path(pattern)[len(self.prefix) :].lstrip("/")))
         except OSError:
             return []
         return sorted("/" + item.relative_to(base).as_posix() for item in found)
+
+    def find_named(self, root: str, name: str, depth: int, max_entries: int, deadline: float) -> list[str]:
+        """Container paths of files called name within depth levels below root, without following symlinks.
+
+        Raises ScanLimitError once max_entries directory entries were visited or the monotonic deadline passed.
+        """
+        found: list[str] = []
+        visited = 0
+        pending = [(root, 0)]
+        while pending:
+            current, level = pending.pop()
+            try:
+                with os.scandir(self.path(current)) as entries:
+                    for entry in entries:
+                        visited += 1
+                        if visited > max_entries or time.monotonic() > deadline:
+                            raise ScanLimitError(root)
+                        if entry.name == name and entry.is_file(follow_symlinks=False):
+                            found.append(f"{current.rstrip('/')}/{name}")
+                        elif level < depth and entry.is_dir(follow_symlinks=False):
+                            pending.append((f"{current.rstrip('/')}/{entry.name}", level + 1))
+            except OSError:
+                continue
+        return sorted(found)

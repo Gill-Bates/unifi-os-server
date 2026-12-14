@@ -234,6 +234,19 @@ class RunningMongoTest(SimTestCase):
         self.sim.write("data/unifi/data/db/mongod.lock", "275\n")
         self.assertEqual(self.facts()["MongoDB data"], "/data/unifi/data/db (mongod[275] mongod.lock)")
 
+    def test_mongod_lock_search_over_its_entry_cap_is_unknown_not_ok(self):
+        self.sim.add_process(275, "/usr/bin/mongod")
+        for rel in ("etc/mongodb.conf", "units/unifi-mongodb.cat", "var/lib/mongodb", "data/unifi/data/db"):
+            self.sim.remove(rel)
+        for index in range(6):
+            self.sim.write(f"data/many/d{index}/x", "")
+        with mock.patch("uos_diagnostics.running.MONGO_SCAN_ENTRIES", 3):
+            info = detect_mongo(RootFS(self.sim.fx), Systemd(FakeRunner(lambda _argv: ProbeResult(OK, 0, "active"))))
+            rows = rows_of(volumes.build(make_context(self.sim)))
+        self.assertFalse(info.scan_complete)
+        self.assertIsNone(info.data_dir)
+        self.assertEqual(rows["MongoDB data dir"].status, Status.UNKNOWN)
+
     def test_config_file_is_only_the_fallback_without_a_process(self):
         self.sim.remove("proc/275")
         self.assertEqual(self.facts()["MongoDB data"], "/var/lib/mongodb (/etc/mongodb.conf)")
