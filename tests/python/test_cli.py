@@ -48,7 +48,7 @@ class ExitCodeTest(SimTestCase):
         self.assertIn("All checks passed.", result.out)
 
     def test_warnings_and_failures_exit_one(self):
-        self.sim.write("var/lib/unifi/system.properties", "foo=bar\n")
+        self.sim.write("data/unifi/data/system.properties", "foo=bar\n")
         self.assertEqual((self.sim.run().rc, self.sim.run().counts()), (1, (0, 1)))
         self.sim.remove("units/nginx")
         self.assertEqual(self.sim.run().rc, 1)

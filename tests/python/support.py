@@ -207,7 +207,7 @@ class SimRoot:
         w("usr/lib/version", "6.0.24\n")
         w("usr/lib/platform", "linux-x64\n")
         w("sbin/ubnt-tools", "#!/bin/sh\necho board.shortname=UOS-Server\n", 0o755)
-        w("var/lib/unifi/system.properties", "system_ip=10.0.0.5\n")
+        w("data/unifi/data/system.properties", "system_ip=10.0.0.5\n")
         for unit in UNITS:
             self.set_unit(unit)
         self.set_unit("unifi-mongodb", cat=MONGO_UNIT_6X)

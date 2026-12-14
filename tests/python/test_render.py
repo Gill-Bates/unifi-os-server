@@ -109,7 +109,7 @@ class BuildParserContractTest(SimTestCase):
 
     def test_summary_is_parseable_and_unique(self):
         self.sim.remove("units/nginx")
-        self.sim.write("var/lib/unifi/system.properties", "foo=bar\n")
+        self.sim.write("data/unifi/data/system.properties", "foo=bar\n")
         out = self.sim.run().out
         self.assertEqual(len(re.findall(r"(Failures|Warnings)\s*:", out)), 2)
         self.assertEqual(len(re.findall(r"Unknown\s*:", out)), 1)

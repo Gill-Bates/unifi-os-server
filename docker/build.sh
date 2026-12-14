@@ -1392,7 +1392,7 @@ collect_persistence_evidence() {
     local container_name="$1" path dir engine
     shift
     printf 'uuid=%s\n' "$(validation_exec "$container_name" cat /data/uos_uuid)"
-    printf 'system_ip=%s\n' "$(validation_exec "$container_name" grep -m1 '^system_ip=' /var/lib/unifi/system.properties)"
+    printf 'system_ip=%s\n' "$(validation_exec "$container_name" grep -m1 '^system_ip=' /data/unifi/data/system.properties)"
     for path in "$@"; do
         printf 'marker:%s=%s\n' "$path" "$(validation_exec "$container_name" cat "$path")"
     done

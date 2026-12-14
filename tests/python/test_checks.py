@@ -429,11 +429,11 @@ class ConfigurationTest(SimTestCase):
     def test_system_ip_rejects_malformed_hosts(self):
         for value in (":", "..", "a..b", "-a.example", "a-.example", "host.", "1.2.3.999", "a" * 64, "a b"):
             with self.subTest(value=value):
-                self.sim.write("var/lib/unifi/system.properties", f"system_ip={value}\n")
+                self.sim.write("data/unifi/data/system.properties", f"system_ip={value}\n")
                 self.assertIn("invalid value in system.properties", self.sim.run().out)
         for value in ("10.0.0.5", "fe80::1", "unifi.example.com", "nas-1"):
             with self.subTest(value=value):
-                self.sim.write("var/lib/unifi/system.properties", f"system_ip={value}\n")
+                self.sim.write("data/unifi/data/system.properties", f"system_ip={value}\n")
                 self.assertNotIn("invalid value in system.properties", self.sim.run().out)
 
     def test_console_model_outcomes(self):
@@ -461,10 +461,17 @@ class ConfigurationTest(SimTestCase):
         ]
         for text, expected in cases:
             with self.subTest(text=text):
-                self.sim.write("var/lib/unifi/system.properties", text)
+                self.sim.write("data/unifi/data/system.properties", text)
                 self.assertIn(expected, self.sim.run().out)
-        self.sim.remove("var/lib/unifi/system.properties")
+        self.sim.remove("data/unifi/data/system.properties")
         self.assertIn("system.properties missing", self.sim.run().out)
+
+    def test_system_ip_uses_network_data_not_legacy_file(self):
+        self.sim.write("var/lib/unifi/system.properties", "system_ip=192.0.2.1\n")
+        self.sim.write("data/unifi/data/system.properties", "# system_ip=a.b.c.d\n")
+        self.assertIn("not set in system.properties", self.sim.run().out)
+        self.sim.write("data/unifi/data/system.properties", "system_ip=unifi.example.com\n")
+        self.assertIn("unifi.example.com", self.sim.run().out)
 
 
 class FunctionalHealthTest(SimTestCase):

@@ -443,11 +443,12 @@ fi
 configure_rabbitmq_legacy_startup "${HARDWARE_PLATFORM:-}"
 
 # Set UOS_SYSTEM_IP for device adoption
-UNIFI_SYSTEM_PROPERTIES="/var/lib/unifi/system.properties"
+UNIFI_SYSTEM_PROPERTIES="/data/unifi/data/system.properties"
 if [ -n "${UOS_SYSTEM_IP:-}" ]; then
     validate_system_ip "$UOS_SYSTEM_IP"
     mkdir -p "$(dirname "$UNIFI_SYSTEM_PROPERTIES")"
     if [ ! -f "$UNIFI_SYSTEM_PROPERTIES" ]; then
+        install -o unifi -g unifi -m 0644 /dev/null "$UNIFI_SYSTEM_PROPERTIES"
         printf 'system_ip=%s\n' "$UOS_SYSTEM_IP" > "$UNIFI_SYSTEM_PROPERTIES"
     else
         if grep -q "^system_ip=.*" "$UNIFI_SYSTEM_PROPERTIES"; then

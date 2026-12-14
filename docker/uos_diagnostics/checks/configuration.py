@@ -70,8 +70,8 @@ def _model_row(ctx: Context) -> CheckResult:
 
 def _system_ip_row(fs: RootFS) -> CheckResult:
     text = (
-        fs.read_text("/var/lib/unifi/system.properties", 65536)
-        if fs.is_file("/var/lib/unifi/system.properties")
+        fs.read_text("/data/unifi/data/system.properties", 65536)
+        if fs.is_file("/data/unifi/data/system.properties")
         else None
     )
     if text is None:
