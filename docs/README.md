@@ -127,9 +127,7 @@ docker exec unifi-os-server healthcheck
 
 `healthcheck` is ready when systemd reports `running`, the UniFi Network application reports `READY` and TCP 8080 and 443 listen. `diagnostics` checks resources, services, databases, listeners, volumes and configuration; `--help` lists the thresholds and variables it reads, and `NO_COLOR=1` disables colour.
 
-![diagnostics command output](../.github/static/diagnostics.gif)
-
-Trivy may report HIGH or CRITICAL vulnerabilities in upstream UniFi OS Server components; fixes depend on Ubiquiti. Each release lists the Trivy counts per architecture.
+A recording of the `diagnostics` output is in the [README](../README.md#diagnostics).
 
 ## Building and releases
 
@@ -168,7 +166,12 @@ Release behavior of `03-docker-build.yml`:
 - A version of the major in `.github/served-major` builds from the dispatched commit; an older major builds from the branch `legacy/v<major>`, which must exist.
 - A version tag that already exists is replaced, and so is its GitHub release.
 - `latest` moves only to the newest stable version at Ubiquiti and never backwards.
-- `docker/build.sh` validates each architecture image (readiness, diagnostics, restart, recreate with persisted data) before it is published. The criteria are in `docker/build.sh` and `docker/lib/release-gate.sh`.
+- `docker/build.sh` validates each architecture image (readiness, diagnostics, restart, recreate with persisted data) before it is published. The criteria are in `docker/build.sh` and `docker/lib/release-gate.sh`. Failed diagnostics checks block; warnings and `UNKNOWN` results do not.
+- Trivy scans each architecture image. A valid scan result is required before an image is published: a scan that did not run or whose result cannot be read blocks the push. Vulnerability findings do not block, unless `enforce_trivy_gate` is `true`.
+
+### Vulnerability scanning
+
+Trivy may report HIGH or CRITICAL vulnerabilities in upstream UniFi OS Server components. Fixes depend on Ubiquiti and arrive here with an updated upstream release. Each release lists the Trivy counts per architecture.
 
 ## Development
 

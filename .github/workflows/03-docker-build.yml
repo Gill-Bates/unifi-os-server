@@ -339,6 +339,7 @@ jobs:
         if: success() || failure()
         env:
           ENFORCE_GATE: ${{ github.event.inputs.enforce_trivy_gate }}
+          PUSH_INPUT: ${{ github.event.inputs.push }}
           ARCH: ${{ matrix.arch }}
         run: |
           RESULT_FILE="trivy-${ARCH}.json"
@@ -354,7 +355,8 @@ jobs:
               echo "### Trivy Scan Results (${ARCH})"
               echo "${summary}: ${reason}"
             } >> "$GITHUB_STEP_SUMMARY"
-            if [[ "${ENFORCE_GATE}" == "true" ]]; then
+            # Publishing requires a valid scan; findings never block, a missing or unusable scan does.
+            if [[ "${ENFORCE_GATE}" == "true" || "${PUSH_INPUT}" != "false" ]]; then
               exit 1
             fi
             exit 0
@@ -424,7 +426,7 @@ jobs:
 
       - name: Push ${{ matrix.arch }} image
         id: push
-        if: github.event.inputs.push != 'false'
+        if: github.event.inputs.push != 'false' && steps.trivy_summary.outputs.status == 'ok'
         env:
           IMAGE_REF: ${{ env.IMAGE_NAME }}:${{ steps.build.outputs.version }}-${{ matrix.arch }}
           IMAGE_ID: ${{ steps.image_id.outputs.id }}

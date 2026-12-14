@@ -35,10 +35,10 @@ cd unifi-os-server
 mkdir -p data/{persistent,var-log,data,srv,var-lib-unifi,var-lib-postgresql,var-lib-mongodb,etc-rabbitmq-ssl}
 ```
 
-Write the IP address or DNS name that your UniFi devices use to reach this host into `.env`. Replace the `<...>` placeholder first: the container refuses to start with an invalid `UOS_SYSTEM_IP`.
+Write the IP address or DNS name that your UniFi devices use to reach this host into `.env`. Replace the `<...>` placeholder first: the container refuses to start with an invalid `UOS_SYSTEM_IP`. The command appends to an existing `.env`; if it already sets `UOS_SYSTEM_IP`, edit that line instead.
 
 ```bash
-echo 'UOS_SYSTEM_IP=<ip-or-dns-name>' > .env
+echo 'UOS_SYSTEM_IP=<ip-or-dns-name>' >> .env
 docker compose up -d
 ```
 
@@ -73,7 +73,7 @@ docker exec unifi-os-server healthcheck
 </p>
 
 > [!WARNING]
-> Trivy may report **HIGH** or **CRITICAL** vulnerabilities in this image. Findings in upstream UniFi OS Server components need fixes from Ubiquiti; they are included here once an updated upstream release is available. Each release lists the Trivy counts per architecture.
+> Trivy may report **HIGH** or **CRITICAL** vulnerabilities in this image; see [Vulnerability scanning](docs/README.md#vulnerability-scanning).
 
 ## Documentation
 

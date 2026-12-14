@@ -167,6 +167,7 @@ chk "entrypoint: the guard runs before systemd is started" before_guard '^[0-9]+
 chk "entrypoint: a refusal exits" grep -Eq '^uos_legacy_guard "" \|\| exit "\$\?"$' "$ENTRY"
 chk "Dockerfile.runtime copies the guard to the sourced path" grep -Eq '^COPY .*docker/uos-legacy-guard\.sh /usr/local/lib/uos/legacy-guard\.sh$' "$REPO/docker/Dockerfile.runtime"
 chk "entrypoint sources the path the Dockerfile installs" grep -Fq '. /usr/local/lib/uos/legacy-guard.sh' "$ENTRY"
+chk "guard points to the full 5.x upgrade procedure in docs/README.md" grep -Fq "github.com/Gill-Bates/unifi-os-server/blob/main/docs/README.md#upgrading-from-5x-to-6x" "$GUARD"
 chk ".dockerignore un-ignores the guard" grep -Fxq '!docker/uos-legacy-guard.sh' "$REPO/.dockerignore"
 # --- legacy-data guard: v5 data blocks startup; fresh and v6 data start -----------------
 log_error() { printf 'ERROR %s\n' "$*" >&2; }; log_warn() { printf 'WARN %s\n' "$*" >&2; }; log_info() { printf 'INFO %s\n' "$*"; }

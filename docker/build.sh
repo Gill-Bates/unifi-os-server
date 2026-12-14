@@ -1465,8 +1465,8 @@ validate_runtime_image() {
 
     # --- Check 2: Diagnostics tool ---
     # diagnostics ships in the image as one zipapp. Only a technical error blocks (no python3
-    # >= 3.9, a broken archive, a crash, missing tools, no summary, unparsable count, exit 70);
-    # its findings track Ubiquiti internals and never do.
+    # >= 3.9, a broken archive, a crash, missing tools, no summary, unparsable count, exit 70)
+    # and Failures > 0 block; warnings and UNKNOWN results never do.
     log "Check 2/4: Diagnostics tool..."
     local diag_output="" diag_rc=0 diag_class py_version py_sha help_output
     py_version="$(validation_exec "$container_name" python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
@@ -1507,7 +1507,7 @@ validate_runtime_image() {
         preserve_failure "$container_name" "$arch" "validation" "diagnostics reported ${diag_failures} failure(s)"
         fatal "Validation failed: diagnostics reported ${diag_failures} failure(s)"
     fi
-    log "  ✓ diagnostics ran end-to-end (${diag_failures} failure(s), ${diag_warnings} warning(s))"
+    log "  ✓ diagnostics ran end-to-end (${diag_failures} failure(s), ${diag_warnings} warning(s); warnings and UNKNOWN results do not block)"
 
     # --- Check 3: Restart test ---
     # The gate must open again after a stop/start cycle (proves persistent state).

@@ -450,6 +450,7 @@ Build validation must run the tool against the freshly built image and fail on e
 Exit 1 alone is not a verdict: the tool returns it both for “warnings only” and for hard failures. Validation must read the counts out of the summary and treat the two differently:
 
 - **warnings are tolerated.** Validation runs with temporary Compose-style bind mounts and a test `UOS_SYSTEM_IP`; a warning alone is not proof that the image cannot run. The mounts exist so the recreate test can prove persistence; the gate reads the summary block only (one `Failures` line directly followed by `Warnings`) and treats a missing or ambiguous summary as a technical error.
+- **unknown results are tolerated.** A check that cannot be determined (UNKNOWN) is not proof of a broken image; with `Failures: 0` it does not block the build or the release, exactly like a warning. It stays visible in the diagnostics output of the build log.
 - **failures are not.** Every failing check means the image itself is broken — a missing or failed unit, an uninitialised database, a port not listening, an unresolvable console model.
 
 That validation must otherwise stay version-agnostic. Do not pin warning counts, the PostgreSQL major version, database names, or specific paths — those vary legitimately between releases and inside a validation container. Requiring zero *failures* asserts health; pinning any other number converts the check into per-release maintenance work, which is exactly what it exists to prevent.
@@ -584,7 +585,7 @@ An incomplete protected list combined with an active delete loop is the only com
 
 # Vulnerability Scanning Rules
 
-Trivy scans each architecture image (HIGH and CRITICAL) before its architecture tag is pushed. Every `.trivyignore` entry names a reason and is reviewed periodically; no ignore is broad or unexplained, and no critical finding is ignored silently.
+Trivy scans each architecture image (HIGH and CRITICAL) before its architecture tag is pushed; a valid scan result is required for every published architecture. Every `.trivyignore` entry names a reason and is reviewed periodically; no ignore is broad or unexplained, and no critical finding is ignored silently.
 
 ## Current Policy
 
@@ -596,7 +597,7 @@ Non-blocking must never mean unreported. The outcomes are distinct:
 
 - **findings:** listed in the step summary and the GitHub Release body; blocking only with `enforce_trivy_gate: true`
 - **scanner failure** (the scan step exits non-zero without the gate): the step has no `continue-on-error`, so the build job fails and nothing is published, whatever the gate says
-- **missing or structurally invalid report** while the scan step succeeded: reported as invalid with unknown findings, never counted as 0; blocking only with the gate on
+- **missing or structurally invalid report** (the scan did not run, or its result cannot be parsed): reported as invalid with unknown findings, never counted as 0. It blocks every publishing run (`push` is not `false`) and every run with the gate on, because publishing requires the scan to have run for each architecture; the per-architecture push step and `build-results` both check it. Findings alone never block without the gate
 - the report is uploaded as an artifact in every case
 
 ---

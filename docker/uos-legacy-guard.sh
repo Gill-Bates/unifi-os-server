@@ -111,7 +111,7 @@ _uos_lg_print_refusal() {
         "  3. Restore the .unf in Network Settings, then Control Plane, then Backups." \
         "An existing .unf can be restored without the 5.x image. It contains Network data, not a full OS backup (.unifi)." \
         "If no usable .unf exists, exporting one may require the matching 5.x image and original data; never start 5.x with 6.x data." \
-        "See https://github.com/Gill-Bates/unifi-os-server#upgrading-from-5x-to-6x for details." >&2
+        "See https://github.com/Gill-Bates/unifi-os-server/blob/main/docs/README.md#upgrading-from-5x-to-6x for details." >&2
     if [ -n "$moves" ]; then
         printf '%s\n' \
             "" \

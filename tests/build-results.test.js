@@ -228,3 +228,11 @@ test('prune-registry deletes the replaced image after the release', () => {
   const publish = jobBody('create-manifest').split('- name: Create and push manifest')[1];
   assert.ok(publish.indexOf('does not point at the new platform digests') > publish.indexOf('docker manifest push "${MANIFEST_TAG}"'));
 });
+test('a pushed image needs a valid Trivy scan, findings alone do not block', () => {
+  for (const bad of [{ trivy_status: '' }, { trivy_status: 'invalid' }]) {
+    assert.throws(() => collectBuildResults([record('amd64', bad), record('arm64')], { pushed: true }), /no valid Trivy scan/, JSON.stringify(bad));
+  }
+  assert.equal(collectBuildResults([record('amd64', { trivy_critical: '2', trivy_high: '9' }), record('arm64')], { pushed: true }).trivy_critical_amd64, '2');
+  const unpushed = [record('amd64', { digest: '', trivy_status: 'invalid' }), record('arm64', { digest: '', trivy_status: '' })];
+  assert.equal(collectBuildResults(unpushed, { pushed: false }).trivy_status_amd64, 'invalid');
+});

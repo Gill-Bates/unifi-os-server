@@ -32,6 +32,8 @@ function checkRecord(record, pushed) {
     throw new Error(`${arch}: diagnostics archive hash is missing or not 64 hex characters`);
   }
   if (!TRIVY_STATUS.has(record.trivy_status)) throw new Error(`${arch}: invalid trivy_status`);
+  // Findings never block a push, but a missing or unusable scan does.
+  if (pushed && record.trivy_status !== 'ok') throw new Error(`${arch}: pushed image has no valid Trivy scan result`);
   for (const field of ['trivy_critical', 'trivy_high']) {
     if (record[field] !== '' && !COUNT_RE.test(record[field])) throw new Error(`${arch}: invalid ${field}`);
   }
