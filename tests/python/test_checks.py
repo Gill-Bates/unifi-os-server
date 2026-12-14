@@ -473,6 +473,25 @@ class ConfigurationTest(SimTestCase):
         self.sim.write("data/unifi/data/system.properties", "system_ip=unifi.example.com\n")
         self.assertIn("unifi.example.com", self.sim.run().out)
 
+    def test_network_restore_cache_reports_action_and_package_without_claiming_health(self):
+        self.sim.write("etc/os-release", "VERSION_CODENAME=trixie\n")
+        self.sim.write("persistent/dpkg/trixie/actions/unifi", "unpack\n")
+        self.sim.write("persistent/dpkg/trixie/packages/unifi_11.1.61-38169-1_all.deb", "fixture")
+        result = self.sim.run()
+        self.assertIn("action=unpack; unifi_11.1.61-38169-1_all.deb", result.out)
+
+    def test_network_restore_cache_handles_missing_or_invalid_data(self):
+        self.sim.write("etc/os-release", "VERSION_CODENAME=trixie\n")
+        self.sim.write("persistent/dpkg/trixie/actions/unifi", "unexpected\n")
+        result = self.sim.run()
+        self.assertIn("action unknown; packages unavailable", result.out)
+        self.sim.remove("etc/os-release")
+        self.assertIn("OS codename unknown", self.sim.run().out)
+
+    def test_network_package_status_and_probe_failure(self):
+        self.assertIn("ii  11.1.61-38169-1", self.sim.run({"DIAG_UNIFI_VERSION": "11.1.61-38169-1"}).out)
+        self.assertIn("unavailable", self.sim.run({"DIAG_DPKG_QUERY_FAIL": "1"}).line_with("Network package"))
+
 
 class FunctionalHealthTest(SimTestCase):
     def test_missing_healthcheck_is_unknown_not_ok(self):

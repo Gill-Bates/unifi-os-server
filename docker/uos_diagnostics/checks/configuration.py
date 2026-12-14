@@ -7,16 +7,21 @@
 """Configuration: UUID, version, platform, console model and system_ip."""
 
 import ipaddress
+import os
 import re
 
 from ..context import Context
-from ..model import CheckResult, Section, fail, ok, unknown, warn
+from ..model import CheckResult, Fact, Section, fail, ok, unknown, warn
 from ..rootfs import RootFS
 
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}")
 MAX_HOSTNAME_LEN = 253  # RFC 1035 limit for a full host name
 _LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
 _SYSTEM_IP = re.compile(r"^system_ip=\s*(.*\S)?\s*$")
+_PACKAGE_FILE = re.compile(r"^unifi_[A-Za-z0-9.+:~_-]+\.deb$")
+_CODENAME = re.compile(r"^VERSION_CODENAME=([a-z0-9_-]+)$", re.MULTILINE)
+_CACHE_SCAN_LIMIT = 128
+_CACHE_DISPLAY_LIMIT = 3
 
 
 def _valid_host(value: str) -> bool:
@@ -94,6 +99,43 @@ def _system_ip_row(fs: RootFS) -> CheckResult:
     return ok("system_ip", value)
 
 
+def _network_package_row(ctx: Context) -> Fact:
+    result = ctx.runner.run(["dpkg-query", "-W", "-f=${db:Status-Abbrev} ${Version}", "unifi"])
+    text = result.stdout.strip()
+    if not result.ok or not re.fullmatch(r"[a-zA-Z? ]{2,3} [0-9A-Za-z.+:~_-]+", text):
+        return Fact("Network package", "unavailable")
+    return Fact("Network package", text)
+
+
+def _network_cache_row(ctx: Context) -> Fact:
+    fs = ctx.rootfs
+    release = fs.read_text("/etc/os-release", 4096) or ""
+    codename = _CODENAME.search(release)
+    if not codename:
+        return Fact("Network restore cache", "unavailable (OS codename unknown)")
+    base = f"/persistent/dpkg/{codename.group(1)}"
+    action = fs.read_text(f"{base}/actions/unifi", 64)
+    if action is None:
+        action_text = "action unavailable"
+    else:
+        value = action.strip()
+        action_text = f"action={value}" if value in {"install", "unpack", "remove", "purge"} else "action unknown"
+    packages = []
+    try:
+        with os.scandir(fs.path(f"{base}/packages")) as entries:
+            for index, entry in enumerate(entries):
+                if index == _CACHE_SCAN_LIMIT:
+                    return Fact("Network restore cache", f"{action_text}; package listing truncated")
+                if _PACKAGE_FILE.fullmatch(entry.name) and entry.is_file(follow_symlinks=False):
+                    packages.append(entry.name)
+    except OSError:
+        return Fact("Network restore cache", f"{action_text}; packages unavailable")
+    shown = ", ".join(sorted(packages)[:_CACHE_DISPLAY_LIMIT]) if packages else "no cached unifi package"
+    if len(packages) > _CACHE_DISPLAY_LIMIT:
+        shown += ", ..."
+    return Fact("Network restore cache", f"{action_text}; {shown}")
+
+
 def build(ctx: Context) -> Section:
     fs = ctx.rootfs
     rows = [
@@ -102,5 +144,7 @@ def build(ctx: Context) -> Section:
         _file_row(fs, "Platform", "/usr/lib/platform"),
         _model_row(ctx),
         _system_ip_row(fs),
+        _network_package_row(ctx),
+        _network_cache_row(ctx),
     ]
     return Section("Configuration", rows)
