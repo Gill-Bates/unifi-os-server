@@ -50,9 +50,9 @@ printf "${C_RESET}"
 printf "${C_GRAY}────────────────────────────────────────────────────────────────────────────${C_RESET}\n"
 # Short SHA baked in at build time; local builds without git info show "unknown".
 BUILD_COMMIT_SHORT="$(printf %.7s "${UOS_BUILD_COMMIT:-}")"
-printf "  ${C_DIM}UniFi OS Server${C_RESET}  ${C_CYAN}https://github.com/Gill-Bates/unifi-os-server${C_RESET}  ${C_GRAY}#%s${C_RESET}\n" "${BUILD_COMMIT_SHORT:-unknown}"
+printf "  ${C_DIM}UniFi OS Server${C_RESET}  ${C_CYAN}https://github.com/Gill-Bates/unifi-os-server${C_RESET}  ${C_GRAY}(#%s)${C_RESET}\n" "${BUILD_COMMIT_SHORT:-unknown}"
 printf "${C_GRAY}────────────────────────────────────────────────────────────────────────────${C_RESET}\n"
-printf '%b\n\n' "${C_YELLOW}⚠️ Before raising an issue on Github, please check the diagnostics first. ⚠️${C_RESET}"
+printf '%b\n\n' "${C_YELLOW}⚠️  Before raising an issue on Github, please check the diagnostics first. ⚠️${C_RESET}"
 
 # Logging helpers (no timestamps; the container runtime adds them to logs)
 log_section() {
