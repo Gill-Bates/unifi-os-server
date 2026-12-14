@@ -225,6 +225,7 @@ def build(ctx: Context) -> Section:
         return Section(TITLE, [unknown("Mapping", f"{ctx.systemd.reason} — service mapping not checked")])
     clusters = ctx.environment().pg_running
     rows: list = []
+    unmapped = []
     for unit in COMPONENTS:
         comp, reason = _read_component(ctx, unit)
         if reason:
@@ -233,8 +234,12 @@ def build(ctx: Context) -> Section:
         if comp is None:
             continue
         evidence = collect_evidence(ctx, comp.pids, clusters) if comp.active else {}
+        if len(clusters) > 1 and comp.active and _needed_databases(unit) and not evidence and not comp.refs:
+            unmapped.append(unit)
         for cluster in sorted(set(comp.refs) | set(evidence)):
             rows.extend(_cluster_row(ctx, comp, cluster, evidence.get(cluster)))
+    if rows and unmapped:
+        rows.append(unknown("Unmapped components", f"SQL connection not proven for {', '.join(unmapped)}"))
     if not rows and len(clusters) > 1:
         rows.append(unknown("Mapping", f"{len(clusters)} clusters run and no component is proven to use one"))
     elif not rows:

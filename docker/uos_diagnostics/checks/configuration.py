@@ -9,6 +9,7 @@
 import ipaddress
 import os
 import re
+from typing import Optional, Union
 
 from ..context import Context
 from ..model import CheckResult, Fact, Section, fail, ok, unknown, warn
@@ -20,6 +21,9 @@ _LABEL = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")
 _SYSTEM_IP = re.compile(r"^system_ip=\s*(.*\S)?\s*$")
 _PACKAGE_FILE = re.compile(r"^unifi_[A-Za-z0-9.+:~_-]+\.deb$")
 _CODENAME = re.compile(r"^VERSION_CODENAME=([a-z0-9_-]+)$", re.MULTILINE)
+_PACKAGE_STATE = re.compile(r"([a-zA-Z? ]{2,3}) ([0-9A-Za-z.+:~_-]+)")
+_DPKG_UPGRADE = re.compile(r"^\S+ \S+ upgrade unifi(?::\S+)? \S+ (\S+)$")
+_DPKG_LOG_LIMIT = 4 * 1024 * 1024
 _CACHE_SCAN_LIMIT = 128
 _CACHE_DISPLAY_LIMIT = 3
 
@@ -99,15 +103,33 @@ def _system_ip_row(fs: RootFS) -> CheckResult:
     return ok("system_ip", value)
 
 
-def _network_package_row(ctx: Context) -> Fact:
+def _network_package_row(ctx: Context) -> tuple[Union[Fact, CheckResult], Optional[str]]:
+    """The dpkg state of the Network package and, when it is fully installed, its version."""
     result = ctx.runner.run(["dpkg-query", "-W", "-f=${db:Status-Abbrev} ${Version}", "unifi"])
-    text = result.stdout.strip()
-    if not result.ok or not re.fullmatch(r"[a-zA-Z? ]{2,3} [0-9A-Za-z.+:~_-]+", text):
-        return Fact("Network package", "unavailable")
-    return Fact("Network package", text)
+    match = _PACKAGE_STATE.fullmatch(result.stdout.strip()) if result.ok else None
+    if not match:
+        reason = result.reason or (f"exit status {result.rc}" if not result.ok else "unexpected output")
+        return unknown("Network package", f"unavailable (dpkg-query failed: {reason})"), None
+    state, version = match.group(1).strip(), match.group(2)
+    if state == "ii":
+        return ok("Network package", f"{state}  {version}"), version
+    return (
+        fail("Network package", f"{state}  {version} is not fully installed")
+        .hint("dpkg did not finish configuring the Network package, typically an interrupted update.")
+        .hint("Reinstall the downloaded unifi .deb with apt-get install --reinstall, then run diagnostics again."),
+        None,
+    )
 
 
-def _network_cache_row(ctx: Context) -> Fact:
+def _updated_in_place(fs: RootFS, version: str) -> bool:
+    """True when the dpkg log shows an upgrade of the Network package to this version."""
+    text = fs.read_text("/var/log/dpkg.log", _DPKG_LOG_LIMIT + 1)
+    if text is None or len(text) > _DPKG_LOG_LIMIT:
+        return False  # without a complete log there is no evidence either way
+    return any((match := _DPKG_UPGRADE.match(line)) and match.group(1) == version for line in text.splitlines())
+
+
+def _network_cache_row(ctx: Context, version: Optional[str]) -> Union[Fact, CheckResult]:
     fs = ctx.rootfs
     release = fs.read_text("/etc/os-release", 4096) or ""
     codename = _CODENAME.search(release)
@@ -133,18 +155,30 @@ def _network_cache_row(ctx: Context) -> Fact:
     shown = ", ".join(sorted(packages)[:_CACHE_DISPLAY_LIMIT]) if packages else "no cached unifi package"
     if len(packages) > _CACHE_DISPLAY_LIMIT:
         shown += ", ..."
-    return Fact("Network restore cache", f"{action_text}; {shown}")
+    text = f"{action_text}; {shown}"
+    if (
+        version
+        and not any(name.startswith(f"unifi_{version}_") for name in packages)
+        and _updated_in_place(fs, version)
+    ):
+        return (
+            warn("Network restore cache", f"{text}; installed version {version} is not cached")
+            .hint("Recreating the container would restore the bundled Network version instead of this one.")
+            .hint("Reinstall the downloaded unifi .deb with apt-get install --reinstall so it is cached again.")
+        )
+    return Fact("Network restore cache", text)
 
 
 def build(ctx: Context) -> Section:
     fs = ctx.rootfs
+    package_row, version = _network_package_row(ctx)
     rows = [
         _uuid_row(fs),
         _file_row(fs, "Version file", "/usr/lib/version"),
         _file_row(fs, "Platform", "/usr/lib/platform"),
         _model_row(ctx),
         _system_ip_row(fs),
-        _network_package_row(ctx),
-        _network_cache_row(ctx),
+        package_row,
+        _network_cache_row(ctx, version),
     ]
     return Section("Configuration", rows)

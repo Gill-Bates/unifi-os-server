@@ -506,6 +506,29 @@ class ConfigurationTest(SimTestCase):
         self.assertIn("ii  11.1.61-38169-1", self.sim.run({"DIAG_UNIFI_VERSION": "11.1.61-38169-1"}).out)
         self.assertIn("unavailable", self.sim.run({"DIAG_DPKG_QUERY_FAIL": "1"}).line_with("Network package"))
 
+    def test_network_package_not_fully_installed_fails(self):
+        for state in ("iHR", "iU ", "un "):
+            with self.subTest(state=state):
+                result = self.sim.run({"DIAG_UNIFI_STATE": state, "DIAG_UNIFI_VERSION": "10.6.109-36013-1"})
+                self.assertIn("is not fully installed", result.line_with("Network package"))
+                self.assertEqual(result.rc, 1)
+
+    def test_updated_network_package_missing_from_cache_warns(self):
+        version = "11.1.61-38169-1"
+        self.sim.write("etc/os-release", "VERSION_CODENAME=trixie\n")
+        self.sim.write("persistent/dpkg/trixie/packages/unifi_10.6.109-36013-1_all.deb", "fixture")
+        self.sim.write("var/log/dpkg.log", f"2026-01-01 10:00:00 upgrade unifi:all 10.6.109-36013-1 {version}\n")
+        result = self.sim.run({"DIAG_UNIFI_VERSION": version})
+        self.assertIn(f"installed version {version} is not cached", result.line_with("Network restore cache"))
+        self.sim.write("persistent/dpkg/trixie/packages/unifi_11.1.61-38169-1_all.deb", "fixture")
+        result = self.sim.run({"DIAG_UNIFI_VERSION": version})
+        self.assertNotIn("is not cached", result.out)
+
+    def test_network_cache_without_upgrade_evidence_is_not_flagged(self):
+        self.sim.write("etc/os-release", "VERSION_CODENAME=trixie\n")
+        self.sim.write("persistent/dpkg/trixie/actions/unifi", "unpack\n")
+        self.assertNotIn("is not cached", self.sim.run({"DIAG_UNIFI_VERSION": "11.1.61-38169-1"}).out)
+
 
 class FunctionalHealthTest(SimTestCase):
     def test_missing_healthcheck_is_unknown_not_ok(self):

@@ -430,6 +430,16 @@ class MappingTest(SimTestCase):
         self.assertIn("connection proven: established TCP connection of pid 700", proven.note)
         self.assertEqual(rows["ulp-go → 14-main"].status, Status.UNKNOWN)
 
+    def test_one_proven_component_does_not_hide_an_unmapped_active_component(self):
+        self.props("")
+        self.sim.set_unit("ucs-agent")
+        self.props("", unit="ucs-agent", pid=701)
+        self.sim.write("ss.estab.out", self.TCP_APPS)
+        rows = self.rows()
+        self.assertEqual(rows["ulp-go → 14-apps"].status, Status.OK)
+        self.assertEqual(rows["Unmapped components"].status, Status.UNKNOWN)
+        self.assertIn("ucs-agent", rows["Unmapped components"].note)
+
     def test_proven_mapping_with_a_missing_database_fails_on_that_cluster_only(self):
         self.props("After=postgresql@14-main.service\n")
         self.sim.write("ss.estab.out", self.TCP_MAIN)

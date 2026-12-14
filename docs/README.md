@@ -129,6 +129,27 @@ docker exec unifi-os-server healthcheck
 
 A recording of the `diagnostics` output is in the [README](../README.md#diagnostics).
 
+### Network update missing after recreating the container
+
+A UniFi Network update is installed into the container file system. The package hook also copies the `.deb` to `/persistent/dpkg/<codename>/packages`, and the restore service installs it from there when the container is recreated. If that copy is missing, the recreated container starts with the bundled Network version, which can refuse a database that the newer version already migrated.
+
+`diagnostics` reports this in the Configuration section:
+
+| Row | Result | Meaning |
+| --- | --- | --- |
+| `Network package` | `FAIL`, state other than `ii` | dpkg did not finish the update, for example after an interrupted configure step. |
+| `Network restore cache` | `WARN` | The installed version was installed by an update, but the cache holds no `.deb` for it. |
+
+To repair either state, reinstall the downloaded packages inside the running container and check the result. The downloads are in `/data/uos/downloads/`; install every package of the interrupted update in one call.
+
+```bash
+docker exec -it unifi-os-server sh -c 'apt-get install -y --reinstall /data/uos/downloads/<unifi-package>.deb [<other-package>.deb ...]'
+docker exec unifi-os-server dpkg -l unifi
+docker exec unifi-os-server sh -c "ls /persistent/dpkg/*/packages | grep '^unifi_'"
+```
+
+Replace the placeholders with the file names listed in `/data/uos/downloads/`. `dpkg -l unifi` must show `ii`, and the `.deb` of the installed version must appear in the cache.
+
 ## Building and releases
 
 `docker/build.sh` reads defaults from [`docker/build.env`](../docker/build.env), needs Bash 4.4 or newer and a Docker host, and downloads the official installer (about 1.7 GB). It runs privileged systemd containers, so it normally runs in CI.
