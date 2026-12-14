@@ -48,6 +48,21 @@ class RunnerTest(unittest.TestCase):
         time.sleep(2.5)
         self.assertFalse(Path(marker).exists())
 
+    def test_child_ignoring_term_dies_when_parent_exits(self):
+        with tempfile.TemporaryDirectory() as directory:
+            marker = str(Path(directory, "late"))
+            code = (
+                "import os,signal,time\n"
+                "if os.fork()==0:\n"
+                " signal.signal(signal.SIGTERM,signal.SIG_IGN); time.sleep(2)\n"
+                f" open({marker!r},'w').write('alive'); os._exit(0)\n"
+                "time.sleep(30)"
+            )
+            result = self.runner(query_timeout=1).run([sys.executable, "-c", code])
+            self.assertEqual(result.kind, TIMEOUT)
+            time.sleep(2)
+            self.assertFalse(Path(marker).exists())
+
     def test_exit_codes_are_the_commands_own(self):
         for code in (1, 124, 125, 137):
             with self.subTest(code=code):

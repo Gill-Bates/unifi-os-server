@@ -152,12 +152,8 @@ class Runner:
     def _terminate(proc: "subprocess.Popen[bytes]") -> None:
         with contextlib.suppress(OSError):
             os.killpg(proc.pid, signal.SIGTERM)
-        try:
+        with contextlib.suppress(subprocess.TimeoutExpired):
             proc.wait(timeout=1)
-        except subprocess.TimeoutExpired:
-            pass
-        else:
-            return
         with contextlib.suppress(OSError):
             os.killpg(proc.pid, signal.SIGKILL)
         # bounded: a process in uninterruptible sleep must not stall the budget

@@ -47,7 +47,7 @@ def _uuid_row(fs: RootFS) -> CheckResult:
 
 def _file_row(fs: RootFS, label: str, path: str) -> CheckResult:
     text = fs.read_text(path, 4096) if fs.is_file(path) else None
-    return ok(label, text.rstrip("\n")) if text is not None else fail(label, "missing")
+    return ok(label, text.strip()) if text and text.strip() else fail(label, "missing or empty")
 
 
 def _model_row(ctx: Context) -> CheckResult:

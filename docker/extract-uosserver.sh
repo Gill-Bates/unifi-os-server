@@ -57,6 +57,9 @@ cleanup() {
     if [[ -n "${OUTPUT_TAR_TMP:-}" && -f "$OUTPUT_TAR_TMP" ]]; then
         rm -f "$OUTPUT_TAR_TMP"
     fi
+    if [[ "${PUBLISHED_ARCHIVE:-false}" == true && "${EXTRACTION_COMPLETE:-false}" != true ]]; then
+        rm -f -- "$FINAL_TAR" "${OUTPUT_DIR}/image-tag.txt" "${OUTPUT_DIR}/.extraction-done"
+    fi
     # The OCI intermediate is never a deliverable, also not after a failed save.
     if [[ -n "${OCI_TAR:-}" ]]; then
         rm -f "$OCI_TAR"
@@ -105,8 +108,10 @@ wait_for_storage_stable() {
     local stable_count=0
     local current_size=0
 
-    for (( settle=0; settle < 20; settle+=2 )); do
-        current_size=$(du -sm "$storage_base" 2>/dev/null | cut -f1 || echo "0")
+    local deadline=$((SECONDS + 20)) remaining
+    while (( SECONDS < deadline )); do
+        remaining=$((deadline - SECONDS))
+        current_size=$(timeout "$remaining" du -sm "$storage_base" 2>/dev/null | cut -f1 || echo "0")
         if (( current_size > 1000 && current_size == previous_size )); then
             stable_count=$((stable_count + 1))
             if (( stable_count >= 2 )); then
@@ -117,7 +122,8 @@ wait_for_storage_stable() {
             stable_count=0
         fi
         previous_size=$current_size
-        sleep 2
+        remaining=$((deadline - SECONDS))
+        (( remaining > 0 )) && sleep "$(( remaining < 2 ? remaining : 2 ))"
     done
 
     log "Storage did not fully settle after installer stop (last size: ${previous_size}MB)"
@@ -132,7 +138,7 @@ check_output_is_fresh "$OUTPUT_DIR" || error "Output directory already contains 
 
 if [[ ! -x "$INSTALLER_PATH" ]]; then
     log "Downloading installer from $UOS_INSTALLER_URL"
-    EFFECTIVE_URL="$(curl --fail --silent --show-error --location \
+    EFFECTIVE_URL="$(curl --fail --silent --show-error --location --max-redirs 0 \
         --proto '=https' --proto-redir '=https' \
         --connect-timeout 10 \
         --max-time 300 \
@@ -162,7 +168,8 @@ STORAGE_PATHS=(
 )
 
 STORAGE_BASE=""
-for (( wait_storage=0; wait_storage < 120; wait_storage+=5 )); do
+STORAGE_DEADLINE=$((SECONDS + 120))
+while (( SECONDS < STORAGE_DEADLINE )); do
     for path in "${STORAGE_PATHS[@]}"; do
         if [[ -d "$path/overlay-images" ]]; then
             STORAGE_BASE="$path"
@@ -170,7 +177,8 @@ for (( wait_storage=0; wait_storage < 120; wait_storage+=5 )); do
         fi
     done
 
-    STORAGE_BASE=$(find /home -maxdepth 4 -path '*/containers/storage/overlay-images' -type d 2>/dev/null \
+    remaining=$((STORAGE_DEADLINE - SECONDS))
+    STORAGE_BASE=$(timeout "$remaining" find /home -maxdepth 4 -path '*/containers/storage/overlay-images' -type d 2>/dev/null \
         | sort | head -1 | sed 's|/overlay-images$||' || true)
     [[ -n "$STORAGE_BASE" ]] && break
 
@@ -179,7 +187,8 @@ for (( wait_storage=0; wait_storage < 120; wait_storage+=5 )); do
         break
     fi
 
-    sleep 5
+    remaining=$((STORAGE_DEADLINE - SECONDS))
+    (( remaining > 0 )) && sleep "$(( remaining < 5 ? remaining : 5 ))"
 done
 
 if [[ -z "$STORAGE_BASE" || ! -d "$STORAGE_BASE" ]]; then
@@ -201,11 +210,17 @@ STABLE_COUNT=0
 MAX_WAIT=300
 IMAGE_NAME=""
 
-for (( waited=0; waited < MAX_WAIT; waited+=5 )); do
-    IMAGE_NAME=$(podman --root "$STORAGE_BASE" images --format "{{.Repository}}:{{.Tag}}" 2>/dev/null | grep -E '(^|/)uosserver:' | head -1 || true)
+IMAGE_START=$SECONDS
+IMAGE_DEADLINE=$((SECONDS + MAX_WAIT))
+while (( SECONDS < IMAGE_DEADLINE )); do
+    waited=$((SECONDS - IMAGE_START))
+    remaining=$((IMAGE_DEADLINE - SECONDS))
+    IMAGE_NAME=$(timeout "$remaining" podman --root "$STORAGE_BASE" images --format "{{.Repository}}:{{.Tag}}" 2>/dev/null | grep -E '(^|/)uosserver:' | head -1 || true)
 
     if [[ -n "$IMAGE_NAME" ]]; then
-        STORAGE_SIZE=$(du -sm "$STORAGE_BASE" 2>/dev/null | cut -f1 || echo "0")
+        remaining=$((IMAGE_DEADLINE - SECONDS))
+        (( remaining > 0 )) || break
+        STORAGE_SIZE=$(timeout "$remaining" du -sm "$STORAGE_BASE" 2>/dev/null | cut -f1 || echo "0")
         log "Found image: $IMAGE_NAME (storage: ${STORAGE_SIZE}MB)"
 
         if (( STORAGE_SIZE > 1000 && STORAGE_SIZE == PREV_SIZE )); then
@@ -225,13 +240,14 @@ for (( waited=0; waited < MAX_WAIT; waited+=5 )); do
     else
         if (( waited % 30 == 0 )); then
             log "Waiting for uosserver image... (${waited}s/${MAX_WAIT}s)"
-            podman --root "$STORAGE_BASE" images 2>/dev/null || true
         fi
     fi
 
     if ! kill -0 "$INSTALLER_PID" 2>/dev/null; then
         log "Installer exited - checking if image was created..."
-        IMAGE_NAME=$(podman --root "$STORAGE_BASE" images --format "{{.Repository}}:{{.Tag}}" 2>/dev/null | grep -E '(^|/)uosserver:' | head -1 || true)
+        remaining=$((IMAGE_DEADLINE - SECONDS))
+        (( remaining > 0 )) || break
+        IMAGE_NAME=$(timeout "$remaining" podman --root "$STORAGE_BASE" images --format "{{.Repository}}:{{.Tag}}" 2>/dev/null | grep -E '(^|/)uosserver:' | head -1 || true)
         if [[ -n "$IMAGE_NAME" ]]; then
             log "Found image after installer exit: $IMAGE_NAME"
             IMAGE_FOUND=true
@@ -239,7 +255,8 @@ for (( waited=0; waited < MAX_WAIT; waited+=5 )); do
         break
     fi
 
-    sleep 5
+    remaining=$((IMAGE_DEADLINE - SECONDS))
+    (( remaining > 0 )) && sleep "$(( remaining < 5 ? remaining : 5 ))"
 done
 
 stop_installer
@@ -247,7 +264,7 @@ stop_installer
 if [[ "$IMAGE_FOUND" != "true" ]]; then
     log "ERROR: uosserver image not found after ${MAX_WAIT}s"
     log "Available images:"
-    podman --root "$STORAGE_BASE" images 2>/dev/null || true
+    timeout 10 podman --root "$STORAGE_BASE" images 2>/dev/null || true
     log "Active podman processes:"
     ps aux | grep -E '[p]odman' || true
     log "Storage contents:"
@@ -256,11 +273,11 @@ if [[ "$IMAGE_FOUND" != "true" ]]; then
 fi
 
 log "Stopping any installer-started containers..."
-podman --root "$STORAGE_BASE" ps -q 2>/dev/null | xargs -r podman --root "$STORAGE_BASE" stop -t 5 2>/dev/null || true
+timeout 20 podman --root "$STORAGE_BASE" ps -q 2>/dev/null | xargs -r timeout 20 podman --root "$STORAGE_BASE" stop -t 5 2>/dev/null || true
 pkill -TERM -f 'podman.*run' 2>/dev/null || true
 sleep 3
 
-IMAGE_SIZE=$(podman --root "$STORAGE_BASE" images --format "{{.Size}}" "$IMAGE_NAME" 2>/dev/null || echo "unknown")
+IMAGE_SIZE=$(timeout 20 podman --root "$STORAGE_BASE" images --format "{{.Size}}" "$IMAGE_NAME" 2>/dev/null || echo "unknown")
 log "Image size: $IMAGE_SIZE"
 
 FINAL_TAR="${OUTPUT_DIR}/uosserver.tar"
@@ -380,6 +397,7 @@ grep -qE '^(\./)?manifest\.json$' <<< "$FINAL_LISTING" \
 # build monitor watches. Same directory, so this is a rename, not a copy.
 sync
 mv -f "$OUTPUT_TAR" "$FINAL_TAR"
+PUBLISHED_ARCHIVE=true
 OUTPUT_TAR="$FINAL_TAR"
 OUTPUT_TAR_TMP=""
 
@@ -390,6 +408,7 @@ echo "$IMAGE_NAME" > "${OUTPUT_DIR}/image-tag.txt"
 # which is more reliable when the container logs more lines after completion.
 sync
 touch "${OUTPUT_DIR}/.extraction-done"
+EXTRACTION_COMPLETE=true
 
 log "Extraction complete!"
 log "Image exported to: $OUTPUT_TAR"

@@ -34,6 +34,10 @@ def _absent_row(ctx: Context, path: str, label: str) -> CheckResult:
         return warn(label, f"directory absent: {mnt}; created when UOS_SYSTEM_IP is set").hint(
             f"Add a volume mount for '{mnt}' in docker-compose.yaml."
         )
+    if path == "/srv":
+        return warn(label, f"directory absent: {mnt}; application storage may be unavailable").hint(
+            f"Check whether an installed application uses '{mnt}'."
+        )
     return fail(label, f"path does not exist: {mnt}").hint(
         "Create the directory and add a bind-mount in docker-compose.yaml."
     )

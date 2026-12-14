@@ -352,9 +352,13 @@ def support_ss(skip):
 
 
 class VolumeTest(SimTestCase):
-    def test_missing_path_is_fail_but_missing_var_lib_unifi_is_warn(self):
+    def test_missing_optional_paths_warn_but_required_data_path_fails(self):
         self.sim.remove("srv")
-        self.assertEqual(self.sim.run().counts()[0], 1)
+        result = self.sim.run()
+        self.assertTrue(result.line_with("Srv data").lstrip().startswith("⚠"))
+        self.assertEqual(result.counts()[0], 0)
+        self.sim.remove("data")
+        self.assertTrue(self.sim.run().line_with("Application data").lstrip().startswith("✖"))
         self.sim.set_mounts([v for v in support.VOLUMES if v != "var/lib/unifi"])
         self.sim.remove("var/lib/unifi")
         result = self.sim.run()
@@ -416,6 +420,16 @@ class VolumeDatabasePathTest(SimTestCase):
 
 
 class ConfigurationTest(SimTestCase):
+    def test_empty_version_and_platform_are_failures(self):
+        for path, label in (("usr/lib/version", "Version file"), ("usr/lib/platform", "Platform")):
+            with self.subTest(path=path):
+                previous = Path(self.sim.fx, path).read_text()
+                self.sim.write(path, " \n")
+                row = self.sim.run().line_with(label)
+                self.assertIn("missing or empty", row)
+                self.assertTrue(row.lstrip().startswith("✖"))
+                self.sim.write(path, previous)
+
     def test_uuid_rules(self):
         self.sim.write("data/uos_uuid", "not-a-uuid\n")
         self.assertIn("invalid format: not-a-uuid", self.sim.run().out)

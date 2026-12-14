@@ -122,7 +122,7 @@ load_dotenv_defaults
 
 IMAGE_NAME="${IMAGE_NAME:-giiibates/unifi-os-server}"
 PLATFORMS="${PLATFORMS:-linux/amd64,linux/arm64}"
-PUSH="${PUSH:-true}"
+PUSH="${PUSH:-false}"
 VERSION="${VERSION:-}"
 PROMOTE_LATEST="${PROMOTE_LATEST:-auto}"
 # Left empty when unset: the directory is minted lazily by ensure_artifacts_dir()
@@ -400,9 +400,9 @@ preserve_failure() {
     diag "Saving docker inspect..."
     timeout 20 docker inspect "$container_name" > "${prefix}-inspect.json" 2>&1 || true
 
-    # Save logs (full, not truncated)
+    # Bound diagnostic output even when a container has produced excessive logs.
     diag "Saving container logs..."
-    timeout 30 docker logs "$container_name" > "${prefix}-stdout.log" 2> "${prefix}-stderr.log" || true
+    timeout 30 docker logs --tail 10000 "$container_name" 2>&1 | head -c 2097152 > "${prefix}-stdout.log" || true
 
     # Systemd state from inside the container.
     # `docker logs` stops at "Handing off to systemd" unless UOS_SHOW_JOURNAL=true,
@@ -450,7 +450,7 @@ preserve_failure() {
             warn "--- end extract.log ---"
         else
             # Also try copying directly from the stopped container filesystem
-            docker cp "${container_name}:/output/extract.log" "${prefix}-extract.log" >/dev/null 2>&1 || true
+            timeout 30 docker cp "${container_name}:/output/extract.log" "${prefix}-extract.log" >/dev/null 2>&1 || true
             if [[ -s "${prefix}-extract.log" ]]; then
                 warn "--- extract.log from container (last 50 lines) ---"
                 tail -50 "${prefix}-extract.log" >&2 || true
@@ -485,8 +485,8 @@ preserve_failure() {
     fi
 
     # Extract stub logs even from stopped containers; /tmp may be tmpfs-backed.
-    docker cp "$container_name:/var/log/systemctl-stub.log" "${prefix}-systemctl-stub.log" >/dev/null 2>&1 || \
-        docker cp "$container_name:/tmp/systemctl-stub.log" "${prefix}-systemctl-stub.log" >/dev/null 2>&1 || true
+    timeout 30 docker cp "$container_name:/var/log/systemctl-stub.log" "${prefix}-systemctl-stub.log" >/dev/null 2>&1 || \
+        timeout 30 docker cp "$container_name:/tmp/systemctl-stub.log" "${prefix}-systemctl-stub.log" >/dev/null 2>&1 || true
 
     # Try to get inner podman state if possible
     if [[ "$state" == "running" ]]; then
@@ -689,7 +689,8 @@ fetch_urls_from_api() {
     log "Fetching latest URLs from Ubiquiti API..."
     local response latest_row requested_version resolved_version
     requested_version="$VERSION"
-    response=$(curl --fail --silent --show-error --location \
+    response=$(curl --fail --silent --show-error --location --max-redirs 0 \
+        --proto '=https' --proto-redir '=https' \
         --connect-timeout 10 \
         --max-time 30 \
         --retry 3 \
@@ -716,7 +717,6 @@ fetch_urls_from_api() {
               x64: (map(select(.name | test("Linux.*x64"; "i")))[0].file_url // ""),
               arm64: (map(select(.name | test("Linux.*arm64"; "i")))[0].file_url // "")
             })
-          | map(select(.x64 != "" and .arm64 != ""))
           | .[]
           | [.version, .x64, .arm64]
           | @tsv
@@ -730,7 +730,12 @@ fetch_urls_from_api() {
         fatal "No complete amd64/arm64 Linux release found"
     fi
 
-    IFS=$'\t' read -r resolved_version amd64_url arm64_url <<< "$latest_row"
+    resolved_version="${latest_row%%$'\t'*}"
+    latest_row="${latest_row#*$'\t'}"
+    amd64_url="${latest_row%%$'\t'*}"
+    arm64_url="${latest_row#*$'\t'}"
+    [[ -n "$amd64_url" && -n "$arm64_url" ]] \
+        || fatal "Release ${resolved_version} is missing an amd64 or arm64 installer"
     if [[ -n "$requested_version" && "$resolved_version" != "$requested_version" ]]; then
         fatal "Resolved API version does not match requested version: $resolved_version vs $requested_version"
     fi
@@ -1496,7 +1501,8 @@ validate_runtime_image() {
     read -r _ diag_failures diag_warnings <<<"$diag_class"
     printf '%s\n' "$diag_output" >&2
     if (( diag_failures > 0 )); then
-        warn "diagnostics reported ${diag_failures} finding(s); not gating the release"
+        preserve_failure "$container_name" "$arch" "validation" "diagnostics reported ${diag_failures} failure(s)"
+        fatal "Validation failed: diagnostics reported ${diag_failures} failure(s)"
     fi
     log "  ✓ diagnostics ran end-to-end (${diag_failures} failure(s), ${diag_warnings} warning(s))"
 
@@ -1779,6 +1785,7 @@ main() {
     require_cmd timeout
     require_cmd mktemp
 
+    [[ "$PUSH" != "true" ]] || fatal "Direct publishing is disabled; use the scanned multi-architecture release workflow."
     gate_publish_allowed "$PUSH" "${SKIP_VALIDATION:-false}" "${ALLOW_UNVALIDATED_PUBLISH:-false}" \
         || fatal "Refusing PUSH=true with SKIP_VALIDATION=true: it would publish unvalidated images. Set ALLOW_UNVALIDATED_PUBLISH=true to override explicitly."
     load_config
@@ -1840,11 +1847,9 @@ Environment variables:
     IMAGE_NAME                 Target image name (default: giiibates/unifi-os-server)
     VERSION                    Override version tag (derived from URL if not set)
     PLATFORMS                  Target platforms (default: linux/amd64,linux/arm64)
-    PUSH                       Push images (default: true)
+    PUSH                       Must be false; publishing is owned by the release workflow
     PROMOTE_LATEST             Local latest alias only: auto, true, false (default: auto); build.sh never pushes latest
-    SKIP_VALIDATION            Skip runtime validation (default: false); refused together with PUSH=true
-    ALLOW_UNVALIDATED_PUBLISH  Explicit override that permits PUSH=true with SKIP_VALIDATION=true (default: false;
-                               environment only, never read from build.env, never set by the GitHub workflow)
+    SKIP_VALIDATION            Skip runtime validation for local builds (default: false)
     BUILD_ARTIFACTS_DIR        Directory for artifacts (default: a fresh mktemp dir under /tmp/uos-build-*)
     BUILD_DATE                 ISO8601 timestamp for reproducible builds (default: current git commit time, else current time)
     PRESERVE_FAILURE_CONTAINERS  Keep containers on failure for debugging, stopped (default: true)
@@ -1863,7 +1868,7 @@ Build phases:
     3. Load extracted image into Docker
     4. Build runtime image that runs systemd directly
     5. Validate runtime image starts correctly
-    6. Push to registry if PUSH=true
+    6. Leave built images locally for the release workflow to scan and publish
 
 Failure handling:
     On any failure, diagnostic artifacts are saved to BUILD_ARTIFACTS_DIR:

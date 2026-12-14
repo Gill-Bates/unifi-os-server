@@ -281,13 +281,17 @@ chk "gate_publish_allowed: PUSH+SKIP is refused" bash -c "source '$REPO/docker/l
 chk "gate_publish_allowed: explicit override permits it" bash -c "source '$REPO/docker/lib/release-gate.sh'; gate_publish_allowed true true true"
 chk "gate_publish_allowed: validated push and unpushed skip are fine" bash -c "source '$REPO/docker/lib/release-gate.sh'; gate_publish_allowed true false false && gate_publish_allowed false true false"
 chk "workflows never set SKIP_VALIDATION or the override" bash -c "! grep -rE 'SKIP_VALIDATION|ALLOW_UNVALIDATED_PUBLISH' '$REPO/.github'"
-chk "--help documents the override" bash -c "bash '$REPO/docker/build.sh' --help | grep -q ALLOW_UNVALIDATED_PUBLISH"
-chk "README.md documents the override" grep -q ALLOW_UNVALIDATED_PUBLISH "$REPO/README.md"
+chk "--help directs publishing to the release workflow" bash -c "bash '$REPO/docker/build.sh' --help | grep -q 'publishing is owned by the release workflow'"
+chk "README.md documents the direct-publish restriction" grep -q 'PUSH=true.*rejected' "$REPO/README.md"
+chk "build.sh rejects direct publication before building" bash -c '
+    output=$(PUSH=true bash "$1" 2>&1) && exit 1
+    [[ "$output" == *"Direct publishing is disabled"* ]]
+' _ "$REPO/docker/build.sh"
 SUMMARY_OK="$(printf 'Failures : 0\nWarnings : 2\n')"
 SUMMARY_FINDINGS="$(printf 'Failures : 3\nWarnings : 1\n')"
 cls() { gate_classify_diagnostics "$@"; }
 chk "diagnostics: clean run is ok" test "$(cls 0 "$SUMMARY_OK")" = "ok 0 2"
-chk "diagnostics: findings (rc 1, 3 failures) do not block" test "$(cls 1 "$SUMMARY_FINDINGS")" = "ok 3 1"
+chk "diagnostics: classifier preserves failure and warning counts" test "$(cls 1 "$SUMMARY_FINDINGS")" = "ok 3 1"
 chk "diagnostics: rc 2 (missing tools) is an error" test "$(cls 2 "$SUMMARY_OK")" = "error missing-tools"
 chk "diagnostics: rc 139 (crash) is an error" test "$(cls 139 "$SUMMARY_OK")" = "error exit-139"
 chk "diagnostics: rc 124 (timeout) is an error" test "$(cls 124 "$SUMMARY_OK")" = "error exit-124"

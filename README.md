@@ -202,29 +202,19 @@ flowchart TD
         L["Tag uosserver:version-arch"]
         M["4 · Build runtime image (adds the zipapp as /usr/local/bin/diagnostics)"]
         N["Final image: image:version-arch"]
-        O["5 · Validate runtime image with compose mounts: 1 release gate (healthcheck: systemd running, Network app READY, TCP 8080 and 443 listening); 2 diagnostics (archive sha256, full run, technical errors block); 3 restart; 4 container recreate with state check"]
+        O["5 · Validate runtime image with compose mounts: 1 release gate (healthcheck: systemd running, Network app READY, TCP 8080 and 443 listening); 2 diagnostics (archive sha256, failures block); 3 restart; 4 container recreate with state check"]
         P["Write provenance metadata"]
 
         F --> G --> H --> I --> J --> K --> L --> M --> N --> O --> P
     end
 
     E --> ARCH_BUILD
-    P --> Q{"PUSH = true?"}
-
-    Q -->|No| R["Keep local images only"]
-    Q -->|Yes| S["Push architecture images"]
-
-    S --> T{"Single arch or multi arch?"}
-    T -->|Single arch| U["Tag and push: version only, never latest"]
-    T -->|Multi arch| V["Create and push the version manifest from the pushed digests; latest only via the CI release workflow"]
-
+    P --> R["Keep local images only"]
     R --> W["Build complete"]
-    U --> W
-    V --> W
 ```
 
 Release criteria. An image is published only when all of these hold on both `amd64` and `arm64`:
-- the release gate passed: runtime healthcheck, a complete diagnostics run with findings classified (findings never block, a technical diagnostics error does), restart, and container recreate with the data preserved and no destructive change to existing data;
+- the release gate passed: runtime healthcheck, a complete diagnostics run with no failures (warnings remain non-blocking), restart, and container recreate with the data preserved and no destructive change to existing data;
 - the pushed digest carries exactly the image ID recorded by that passed gate, and the manifest step checks this again against the registry before it pushes anything;
 - both images carry the same diagnostics archive (equal sha256).
 
@@ -301,14 +291,13 @@ uv run --python 3.9 --locked --group dev ruff format --check .
 uv run --python 3.9 --locked --group dev pytest -p no:cacheprovider -q
 ```
 
-The image build (`docker/build.sh`, `03-docker-build.yml`) downloads the official installer (about 1.7 GB) and runs privileged systemd containers, so it normally runs in CI. To build one architecture and push it to your own registry (`docker/build.sh --help` lists all settings):
+The image build (`docker/build.sh`, `03-docker-build.yml`) downloads the official installer (about 1.7 GB) and runs privileged systemd containers, so it normally runs in CI. To build one architecture locally (`docker/build.sh --help` lists all settings):
 
 ```sh
-docker login registry.example.com   # replace with your registry
-IMAGE_NAME=registry.example.com/unifi-os-server PLATFORMS=linux/amd64 PUSH=true docker/build.sh
+PLATFORMS=linux/amd64 PUSH=false docker/build.sh
 ```
 
-`docker/build.sh` validates every image with the release gate before it publishes anything. `SKIP_VALIDATION=true` together with `PUSH=true` is refused; only the explicit override `ALLOW_UNVALIDATED_PUBLISH=true` allows that combination, and the GitHub workflow never sets it. Use `PUSH=false` for local builds without validation.
+`docker/build.sh` produces local images. The release workflow scans and publishes both architectures, then creates the shared version tag. `PUSH=true` is rejected by the standalone script. Use `SKIP_VALIDATION=true` only for local investigation.
 
 ---
 
