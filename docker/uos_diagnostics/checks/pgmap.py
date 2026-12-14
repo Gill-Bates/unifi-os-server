@@ -235,6 +235,8 @@ def build(ctx: Context) -> Section:
         evidence = collect_evidence(ctx, comp.pids, clusters) if comp.active else {}
         for cluster in sorted(set(comp.refs) | set(evidence)):
             rows.extend(_cluster_row(ctx, comp, cluster, evidence.get(cluster)))
-    if not rows:
+    if not rows and len(clusters) > 1:
+        rows.append(unknown("Mapping", f"{len(clusters)} clusters run and no component is proven to use one"))
+    elif not rows:
         rows.append(Fact("Mapping", "no component references a PostgreSQL cluster"))
     return Section(TITLE, rows)

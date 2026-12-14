@@ -7,14 +7,17 @@
 """Running database servers, read from /proc and the PostgreSQL socket locks. No config file outranks them."""
 
 import re
+import time
 from dataclasses import dataclass
 from typing import Optional
 
-from .rootfs import RootFS
+from .rootfs import RootFS, ScanLimitError
 from .textutil import is_abs_path
 
 PG_LOCK_GLOBS = ("/run/postgresql/.s.PGSQL.*.lock", "/var/run/postgresql/.s.PGSQL.*.lock")
 MONGO_LOCK_ROOTS = ("/data", "/srv", "/persistent", "/var/lib")
+MONGO_SCAN_ENTRIES = 5000  # glob matches per pattern before the mongod.lock search gives up
+MONGO_SCAN_SECONDS = 3.0  # wall-clock cap of the whole mongod.lock search
 MONGO_LOCK_DEPTH = 5  # directories below a root that are searched for mongod.lock
 LOCK_PID, LOCK_DATA_DIR, LOCK_PORT, LOCK_SOCKET = 0, 1, 3, 4  # line indexes of a socket lock file
 SHORT_FLAG = 2  # length of '-D'
@@ -101,17 +104,24 @@ class MongoProcess:
     data_source: str = ""
     port: Optional[int] = None
     port_source: str = ""
+    scan_complete: bool = True  # False when the mongod.lock search hit its entry cap or deadline
 
 
-def _mongod_lock_dirs(rootfs: RootFS) -> dict[int, str]:
+def _mongod_lock_dirs(rootfs: RootFS) -> tuple[dict[int, str], bool]:
+    """(pid -> data dir, complete); complete is False when the bounded search stopped early."""
     dirs: dict[int, str] = {}
-    for root in MONGO_LOCK_ROOTS:
-        for depth in range(MONGO_LOCK_DEPTH):
-            for path in rootfs.glob(root + "/*" * depth + "/mongod.lock"):
-                text = (rootfs.read_text(path, 64) or "").strip()
-                if text.isdigit():
-                    dirs[int(text)] = path.rsplit("/", 1)[0]
-    return dirs
+    deadline = time.monotonic() + MONGO_SCAN_SECONDS
+    try:
+        for root in MONGO_LOCK_ROOTS:
+            for depth in range(MONGO_LOCK_DEPTH):
+                pattern = root + "/*" * depth + "/mongod.lock"
+                for path in rootfs.glob(pattern, MONGO_SCAN_ENTRIES, deadline):
+                    text = (rootfs.read_text(path, 64) or "").strip()
+                    if text.isdigit():
+                        dirs[int(text)] = path.rsplit("/", 1)[0]
+    except ScanLimitError:
+        return dirs, False
+    return dirs, True
 
 
 def find_mongod(rootfs: RootFS) -> Optional[MongoProcess]:
@@ -135,7 +145,8 @@ def find_mongod(rootfs: RootFS) -> Optional[MongoProcess]:
             if proc.data_dir is None and conf_dir and is_abs_path(conf_dir):
                 proc.data_dir, proc.data_source = conf_dir, f"{tag} config {cfg}"
         if proc.data_dir is None:
-            locked = _mongod_lock_dirs(rootfs).get(pid)
+            dirs, proc.scan_complete = _mongod_lock_dirs(rootfs)
+            locked = dirs.get(pid)
             if locked:
                 proc.data_dir, proc.data_source = locked, f"{tag} mongod.lock"
         return proc

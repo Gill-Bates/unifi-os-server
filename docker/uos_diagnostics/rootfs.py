@@ -7,9 +7,14 @@
 """Maps absolute container paths under the (possibly simulated) root prefix."""
 
 import os
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Optional
+
+
+class ScanLimitError(Exception):
+    """A bounded glob stopped at its entry cap or deadline; the result would be incomplete."""
 
 
 class RootFS:
@@ -60,11 +65,18 @@ class RootFS:
         except OSError:
             return False
 
-    def glob(self, pattern: str) -> list[str]:
-        """Container paths matching the pattern, sorted; an unreadable directory yields no match."""
+    def glob(self, pattern: str, limit: Optional[int] = None, deadline: Optional[float] = None) -> list[str]:
+        """Container paths matching the pattern, sorted; an unreadable directory yields no match.
+
+        With limit or deadline (time.monotonic()) set, ScanLimitError is raised instead of a partial result.
+        """
         base = Path(self.prefix or "/")
+        found: list[Path] = []
         try:
-            found = list(base.glob(self.path(pattern)[len(self.prefix) :].lstrip("/")))
+            for item in base.glob(self.path(pattern)[len(self.prefix) :].lstrip("/")):
+                if (limit is not None and len(found) >= limit) or (deadline is not None and time.monotonic() > deadline):
+                    raise ScanLimitError(pattern)
+                found.append(item)
         except OSError:
             return []
         return sorted("/" + item.relative_to(base).as_posix() for item in found)

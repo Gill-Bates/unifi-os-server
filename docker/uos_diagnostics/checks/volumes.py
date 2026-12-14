@@ -16,6 +16,7 @@ from ..model import SPEC_DISK_MB, CheckResult, Section, Status, fail, na, ok, un
 from .services import NETWORK_11_MAJOR, unifi_network_version
 
 _DIGITS = re.compile(r"\A[0-9]+\Z")
+_REQUIRED_VOLUMES = {"/persistent", "/var/log", "/data", "/var/lib/postgresql", "/var/lib/mongodb"}
 _DB_PATHS = {"/var/lib/mongodb": "MongoDB", "/var/lib/postgresql": "PostgreSQL"}
 
 
@@ -34,9 +35,9 @@ def _absent_row(ctx: Context, path: str, label: str) -> CheckResult:
         return warn(label, f"directory absent: {mnt}; created when UOS_SYSTEM_IP is set").hint(
             f"Add a volume mount for '{mnt}' in docker-compose.yaml."
         )
-    if path == "/srv":
-        return warn(label, f"directory absent: {mnt}; application storage may be unavailable").hint(
-            f"Check whether an installed application uses '{mnt}'."
+    if path not in _REQUIRED_VOLUMES:
+        return warn(label, f"directory absent: {mnt}; no active component was found using it").hint(
+            f"Add a volume mount for '{mnt}' in docker-compose.yaml if an installed component stores data there."
         )
     return fail(label, f"path does not exist: {mnt}").hint(
         "Create the directory and add a bind-mount in docker-compose.yaml."
@@ -159,6 +160,8 @@ def _persistence(ctx: Context) -> list:
     targets = []
     major, reason = unifi_network_version(ctx)
     rows = []
+    if env.mongo.pid and not env.mongo.data_dir and not env.mongo.scan_complete:
+        rows.append(unknown("MongoDB data dir", "data path not found; the mongod.lock search hit its scan limit"))
     if env.mongo.data_dir and major is None:
         rows.append(
             unknown("MongoDB data dir", f"UniFi Network version unknown ({reason}) — MongoDB persistence not checked")

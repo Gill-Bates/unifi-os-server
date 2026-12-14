@@ -118,6 +118,12 @@ def _database_row(ctx: Context, name: str, owner: str, present: set[str]) -> Che
         return na(name, f"absent; {owner} is not installed")
     if probe.status == "unknown":
         return unknown(name, f"absent; whether {owner} needs it is unknown ({probe.reason})")
+    if probe.state == "inactive":
+        enabled, reason = ctx.systemd.is_enabled(owner)
+        if enabled in ("disabled", "masked"):
+            return na(name, f"absent; {owner} is installed but {enabled}")
+        if enabled is None:
+            return unknown(name, f"absent; whether {owner} is enabled is unknown ({reason})")
     return fail(name, "MISSING")
 
 

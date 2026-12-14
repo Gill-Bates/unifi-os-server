@@ -218,6 +218,7 @@ class MongoInfo:
     data_dir: Optional[str] = None
     data_source: str = ""
     pid: Optional[int] = None
+    scan_complete: bool = True
 
 
 def _exec_args(unit_text: str) -> list[str]:
@@ -254,6 +255,7 @@ def detect_mongo(rootfs: RootFS, systemd: Systemd) -> MongoInfo:
         info.pid = running.pid
         info.port, info.port_source = running.port, running.port_source
         info.data_dir, info.data_source = running.data_dir, running.data_source
+        info.scan_complete = running.scan_complete
     args = _exec_args(text)
     _fill_from_unit(info, args)
     conf_paths = [p for p in (opt(args, ("--config", "-f")),) if p and is_abs_path(p)]

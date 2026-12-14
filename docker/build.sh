@@ -444,13 +444,14 @@ preserve_failure() {
             extract_log="${extract_dir}/extract.log"
         fi
         if [[ -n "$extract_log" && -s "$extract_log" ]]; then
-            cp "$extract_log" "${prefix}-extract.log" 2>/dev/null || true
+            tail -c 2097152 "$extract_log" > "${prefix}-extract.log" 2>/dev/null || true
             warn "--- extract.log (last 50 lines) ---"
             tail -50 "${prefix}-extract.log" >&2 || true
             warn "--- end extract.log ---"
         else
             # Also try copying directly from the stopped container filesystem
-            timeout 30 docker cp "${container_name}:/output/extract.log" "${prefix}-extract.log" >/dev/null 2>&1 || true
+            timeout 30 docker cp "${container_name}:/output/extract.log" - 2>/dev/null \
+                | tar -xO 2>/dev/null | head -c 2097152 > "${prefix}-extract.log" || true
             if [[ -s "${prefix}-extract.log" ]]; then
                 warn "--- extract.log from container (last 50 lines) ---"
                 tail -50 "${prefix}-extract.log" >&2 || true
@@ -485,15 +486,17 @@ preserve_failure() {
     fi
 
     # Extract stub logs even from stopped containers; /tmp may be tmpfs-backed.
-    timeout 30 docker cp "$container_name:/var/log/systemctl-stub.log" "${prefix}-systemctl-stub.log" >/dev/null 2>&1 || \
-        timeout 30 docker cp "$container_name:/tmp/systemctl-stub.log" "${prefix}-systemctl-stub.log" >/dev/null 2>&1 || true
+    timeout 30 docker cp "$container_name:/var/log/systemctl-stub.log" - 2>/dev/null \
+        | tar -xO 2>/dev/null | head -c 2097152 > "${prefix}-systemctl-stub.log" || \
+        timeout 30 docker cp "$container_name:/tmp/systemctl-stub.log" - 2>/dev/null \
+        | tar -xO 2>/dev/null | head -c 2097152 > "${prefix}-systemctl-stub.log" || true
 
     # Try to get inner podman state if possible
     if [[ "$state" == "running" ]]; then
         diag "Capturing inner podman state..."
         timeout 30 docker exec "$container_name" podman ps -a > "${prefix}-podman-ps.txt" 2>&1 || true
         timeout 30 docker exec "$container_name" podman images > "${prefix}-podman-images.txt" 2>&1 || true
-        timeout 30 docker exec "$container_name" podman logs uosserver > "${prefix}-podman-uosserver.log" 2>&1 || true
+        timeout 30 docker exec "$container_name" podman logs --tail 10000 uosserver 2>&1 | head -c 2097152 > "${prefix}-podman-uosserver.log" || true
     fi
 
     warn "Failure artifacts saved to: ${prefix}*"
