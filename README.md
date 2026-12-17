@@ -10,7 +10,7 @@
   <a href="https://hub.docker.com/r/giiibates/unifi-os-server"><img src="https://img.shields.io/badge/Platform-linux%2Famd64%20%7C%20linux%2Farm64-lightgrey?logo=linux&logoColor=white" alt="Supported Platforms"></a>
   <a href="https://github.com/Gill-Bates/unifi-os-server/actions/workflows/03-docker-build.yml"><img src="https://github.com/Gill-Bates/unifi-os-server/actions/workflows/03-docker-build.yml/badge.svg" alt="Docker Build"></a>
   <a href="https://github.com/Gill-Bates/unifi-os-server/actions/workflows/02-check-updates.yml"><img src="https://github.com/Gill-Bates/unifi-os-server/actions/workflows/02-check-updates.yml/badge.svg" alt="Check Updates"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg" alt="License"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MPL%202.0-green.svg" alt="License"></a>
 </p>
 <p align="center">
   <a href="#-quick-start"><img src="https://img.shields.io/badge/Quick%20Start-168B75?style=for-the-badge&logo=docker&logoColor=white" alt="Quick Start"></a>
@@ -83,7 +83,7 @@ docker exec unifi-os-server healthcheck
 
 ---
 
-This project is not affiliated with, endorsed by, or sponsored by Ubiquiti Inc. UniFi and Ubiquiti are trademarks or registered trademarks of Ubiquiti Inc. Released under the [Apache License 2.0](LICENSE).
+This project is not affiliated with, endorsed by, or sponsored by Ubiquiti Inc. UniFi and Ubiquiti are trademarks or registered trademarks of Ubiquiti Inc. Released under the [Mozilla Public License 2.0](LICENSE).
 <br><br>
 <p align="center">
   <a href="https://www.buymeacoffee.com/tnsteinerx">

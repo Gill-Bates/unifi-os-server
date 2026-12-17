@@ -28,6 +28,6 @@ The web interface is then available at `https://<server-ip>:11443`. The first st
 
 ## Disclaimer and license
 
-This project is not affiliated with, endorsed by, or sponsored by Ubiquiti Inc. UniFi and Ubiquiti are trademarks or registered trademarks of Ubiquiti Inc. Released under the [Apache License 2.0](https://github.com/Gill-Bates/unifi-os-server/blob/main/LICENSE).
+This project is not affiliated with, endorsed by, or sponsored by Ubiquiti Inc. UniFi and Ubiquiti are trademarks or registered trademarks of Ubiquiti Inc. Released under the [Mozilla Public License 2.0](https://github.com/Gill-Bates/unifi-os-server/blob/main/LICENSE).
 
 [![Buy Me A Beer](https://img.buymeacoffee.com/button-api/?text=Buy%20me%20a%20beer&emoji=%F0%9F%8D%BA&slug=tnsteinerx&button_colour=FFDD00&font_colour=000000&font_family=Cookie&outline_colour=000000&coffee_colour=ffffff)](https://www.buymeacoffee.com/tnsteinerx)
