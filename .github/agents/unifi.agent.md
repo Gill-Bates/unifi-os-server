@@ -530,7 +530,7 @@ GitHub Actions workflows must:
 - fail when version discovery fails
 - fail when release metadata is incomplete
 
-Do not use `ubuntu-latest` for release-critical jobs unless the variability is explicitly accepted.
+x64 jobs use `ubuntu-latest`; its variability is accepted. arm64 has no moving label and stays on a named `ubuntu-*-arm` image.
 
 Do not rely on undocumented runner availability claims. Verify current GitHub-hosted runner support before changing runner labels.
 

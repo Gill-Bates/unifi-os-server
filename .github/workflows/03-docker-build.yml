@@ -54,7 +54,7 @@ jobs:
   resolve-upstream:
     name: Resolve upstream release
     timeout-minutes: 5
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     outputs:
@@ -100,7 +100,7 @@ jobs:
         arch: [amd64, arm64]
         include:
           - arch: amd64
-            runner: ubuntu-26.04
+            runner: ubuntu-latest
             platform: linux/amd64
             trivy_asset: trivy_0.77.0_Linux-64bit.tar.gz
             trivy_sha256: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
@@ -485,7 +485,7 @@ jobs:
     name: Join build results
     needs: [build]
     if: always() && needs.build.result == 'success'
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
@@ -533,7 +533,7 @@ jobs:
     concurrency:
       group: docker-hub-publish
       cancel-in-progress: false
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.manifest.outputs.version }}
       promote_latest: ${{ steps.manifest.outputs.promote_latest }}
@@ -749,7 +749,7 @@ jobs:
     concurrency:
       group: docker-hub-publish
       cancel-in-progress: false
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     permissions:
       contents: write
 
@@ -1040,7 +1040,7 @@ jobs:
     concurrency:
       group: docker-hub-publish
       cancel-in-progress: false
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     permissions:
       contents: read
 

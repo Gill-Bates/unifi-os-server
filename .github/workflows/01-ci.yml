@@ -30,7 +30,7 @@ concurrency:
 jobs:
   lint:
     name: Lint (shellcheck)
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     defaults:
       run:
@@ -46,7 +46,7 @@ jobs:
         run: git ls-files -z '*.sh' | xargs -0 shellcheck -S warning
   ruff:
     name: Ruff
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     defaults:
       run:
@@ -71,7 +71,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: uv run --python 3.9 --locked --group dev ruff format --check --diff .
   regression:
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     defaults:
       run:
@@ -108,7 +108,7 @@ jobs:
         run: bash tests/release-gate-regression.sh
   # Own job: the tests must run under the real Python 3.9 that the image ships.
   python-tests:
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
       run:
