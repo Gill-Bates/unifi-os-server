@@ -9,7 +9,7 @@ requires-python = ">=3.9"
 # pytest 8.4 is the last line that supports Python 3.9; ruff is pinned like in dms-manager.
 dev = [
     "pytest==8.4.2",
-    "ruff==0.17.7",
+    "ruff==0.17.8",
 ]
 
 [tool.uv]
