@@ -129,6 +129,34 @@ docker exec unifi-os-server healthcheck
 
 A recording of the `diagnostics` output is in the [README](../README.md#diagnostics).
 
+### Full backup export fails
+
+If the Control Plane cannot export all applications and settings, download individual application backups where available. In UniFi Network, use **Settings > Control Plane > Backups** to download a `.unf` file and store it outside the container's data directories. A `.unf` covers Network settings and device configurations only.
+
+After a failed full export, check the most recent entries in the export log. Replace `unifi-os-server` with your container name if it differs.
+
+```bash
+docker exec unifi-os-server tail -n 25 /data/unifi-core/logs/backup.export.log
+```
+
+### Network update fails in the Control Plane
+
+If the Control Plane cannot install a UniFi Network update, try the `uos` installer inside the container. [Download a Network backup](#full-backup-export-fails) first and plan for a Network service restart.
+
+```bash
+docker exec unifi-os-server uos runnable current-version unifi
+docker exec unifi-os-server uos runnable latest-versions unifi
+```
+
+Use the full `release.version` from the second command if it is newer than the installed version. Replace `unifi-os-server` with your container name if it differs.
+
+```bash
+docker exec unifi-os-server uos runnable install --version '<release-version>' unifi
+docker exec unifi-os-server uos runnable current-version unifi
+```
+
+Check that the final command reports the requested version and that the Network application opens. If installation fails, check the command output and `/data/unifi-core/logs/uos.log` in the container.
+
 ### Network update missing after recreating the container
 
 A UniFi Network update is installed into the container file system. The package hook also copies the `.deb` to `/persistent/dpkg/<codename>/packages`, and the restore service installs it from there when the container is recreated. If that copy is missing, the recreated container starts with the bundled Network version, which can refuse a database that the newer version already migrated.
