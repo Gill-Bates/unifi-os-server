@@ -9,13 +9,15 @@ on:
     paths:
       - '**'
       - '!**.md'
-      # Golden files the release-notes tests compare against.
+      # Inputs read by the release regression tests.
+      - 'README.md'
       - 'tests/fixtures/**'
   pull_request:
     branches: [main]
     paths:
       - '**'
       - '!**.md'
+      - 'README.md'
       - 'tests/fixtures/**'
   workflow_dispatch:
   workflow_call:
