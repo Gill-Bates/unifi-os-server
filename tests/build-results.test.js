@@ -80,11 +80,18 @@ test('an unpushed run needs no gate binding', () => {
 const read = (...p) => fs.readFileSync(path.join(__dirname, '..', ...p), 'utf8');
 const workflow = read('.github/workflows/03-docker-build.yml');
 const jobBody = (name) => workflow.split(new RegExp(`^  ${name}:\\n`, 'm'))[1].split(/^  [a-z-]+:\n/m)[0];
-test('image builds depend on the reusable CI gate for the same commit', () => {
+test('image builds require CI for the workflow and the resolved image source', () => {
   const ci = read('.github/workflows/01-ci.yml');
   assert.match(ci, /^  workflow_call:/m);
+  assert.match(ci, /group: \$\{\{ github\.workflow \}\}-\$\{\{ github\.ref \}\}-\$\{\{ inputs\.source_sha \|\| 'current' \}\}/);
+  assert.equal((ci.match(/ref: \$\{\{ inputs\.source_sha \|\| github\.sha \}\}/g) || []).length, 4);
   assert.match(jobBody('ci-gate'), /uses: \.\/\.github\/workflows\/01-ci\.yml/);
-  assert.match(jobBody('build'), /needs: \[ci-gate, resolve-upstream\]/);
+  assert.match(jobBody('legacy-ci'), /source_sha: \$\{\{ needs\.resolve-upstream\.outputs\.source_sha \}\}/);
+  assert.match(jobBody('legacy-ci'), /needs\.resolve-upstream\.outputs\.source_sha != github\.sha/);
+  const build = jobBody('build');
+  assert.match(build, /needs: \[ci-gate, resolve-upstream, legacy-ci\]/);
+  assert.match(build, /needs\.legacy-ci\.result == 'success'/);
+  assert.match(build, /needs\.legacy-ci\.result == 'skipped' && needs\.resolve-upstream\.outputs\.source_sha == github\.sha/);
 });
 test('workflow binds the pushed digest to the gate-validated image ID', () => {
   const build = jobBody('build');

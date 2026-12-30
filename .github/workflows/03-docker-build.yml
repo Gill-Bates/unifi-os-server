@@ -82,9 +82,23 @@ jobs:
           INPUT_VERSION: ${{ github.event.inputs.version }}
         run: node .github/scripts/upstream-release.js
 
+  legacy-ci:
+    name: Verify legacy image sources
+    needs: resolve-upstream
+    if: needs.resolve-upstream.outputs.source_sha != github.sha
+    uses: ./.github/workflows/01-ci.yml
+    with:
+      source_sha: ${{ needs.resolve-upstream.outputs.source_sha }}
+    permissions:
+      contents: read
+
   build:
     name: Build ${{ matrix.arch }} image
-    needs: [ci-gate, resolve-upstream]
+    needs: [ci-gate, resolve-upstream, legacy-ci]
+    if: >-
+      ${{ !cancelled() && needs.ci-gate.result == 'success' && needs.resolve-upstream.result == 'success' &&
+          (needs.legacy-ci.result == 'success' ||
+           (needs.legacy-ci.result == 'skipped' && needs.resolve-upstream.outputs.source_sha == github.sha)) }}
     runs-on: ${{ matrix.runner }}
     # Backstop only. build.sh bounds itself well below this (extraction 30min +
     # validation: three 8min gate waits, diagnostics and stops ~35min), so its own timeouts fire first and still run the
